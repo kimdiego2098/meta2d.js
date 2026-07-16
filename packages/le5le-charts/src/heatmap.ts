@@ -1,3 +1,4 @@
+import { defaultChartColors, finiteNumber } from './chartData';
 import { leChartPen } from './common';
 
 export function heatmap(ctx: CanvasRenderingContext2D, pen: leChartPen) {
@@ -33,33 +34,57 @@ function beforeValue(pen: leChartPen, value: any) {
   return value;
 }
 
+function normalizeHeatmapData(value: any): number[][] {
+  const rows = Array.isArray(value) ? value : [];
+  const cols = Math.max(
+    2,
+    ...rows.map((row: any) => (Array.isArray(row) ? row.length : 0))
+  );
+  const matrix = rows
+    .filter((row: any) => Array.isArray(row))
+    .map((row: any[]) =>
+      Array.from({ length: cols }, (_item, index) => finiteNumber(row[index], 0))
+    );
+
+  return matrix.length ? matrix : [
+    [0, 1],
+    [1, 0],
+  ];
+}
+
 function createHeatMapImg(pen: leChartPen) {
   const { width: w, height: h } = pen.calculative.worldRect;
-
-  const data = pen.data;
-  const rows = data?.length || 0;
-  const cols = rows > 0 ? data[0].length : 0;
+  const data = normalizeHeatmapData(pen.data);
+  const rows = data.length;
+  const cols = data[0].length;
   const tempCanvas = document.createElement('canvas');
-  tempCanvas.style.width = `${w}px`;
-  tempCanvas.style.height = `${h}px`;
-  tempCanvas.width = w;
-  tempCanvas.height = h;
+  const canvasWidth = Math.max(1, Math.round(w));
+  const canvasHeight = Math.max(1, Math.round(h));
+  tempCanvas.style.width = `${canvasWidth}px`;
+  tempCanvas.style.height = `${canvasHeight}px`;
+  tempCanvas.width = canvasWidth;
+  tempCanvas.height = canvasHeight;
   const width = tempCanvas.width;
   const height = tempCanvas.height;
   const tempCtx = tempCanvas.getContext('2d');
-
-  let rect = pen.calculative?.canvas?.getPenRect(pen);
-  const scaleX = (cols - 1) / width;
-  const scaleY = (rows - 1) / height;
-  if (rows === 0 || cols === 0) {
-    console.warn('无效数据维度');
+  if (!tempCtx) {
     return;
   }
+
+  const scaleX = cols > 1 ? (cols - 1) / width : 0;
+  const scaleY = rows > 1 ? (rows - 1) / height : 0;
+  let min = finiteNumber(pen.min, 0);
+  let max = finiteNumber(pen.max, 100);
+  if (max === min) {
+    max = min + 1;
+  }
+  pen.min = min;
+  pen.max = max;
   const imageData = tempCtx.createImageData(width, height);
   const pixels = imageData.data;
 
   const paddedGrid = padData(data, rows, cols);
-  const colorFunc = buildColorMap(pen.min, pen.max, pen.chartsColor);
+  const colorFunc = buildColorMap(min, max, pen.chartsColor);
 
   for (let py = 0; py < height; py++) {
     const gy = py * scaleY;
@@ -78,7 +103,6 @@ function createHeatMapImg(pen: leChartPen) {
   return tempCanvas.toDataURL();
 }
 
-// 镜像扩展矩阵 (用于边界平滑)
 function padData(data: any, r: number, c: number) {
   const padSize = 2;
   const newRows = r + 2 * padSize;
@@ -88,31 +112,29 @@ function padData(data: any, r: number, c: number) {
     .map(() => Array(newCols).fill(0));
   for (let i = 0; i < r; i++) {
     for (let j = 0; j < c; j++) {
-      padded[i + padSize][j + padSize] = data[i][j];
+      padded[i + padSize][j + padSize] = finiteNumber(data[i][j], 0);
     }
   }
-  // 上下镜像
   for (let i = 0; i < padSize; i++) {
     for (let j = 0; j < newCols; j++) {
       padded[i][j] = padded[padSize + (padSize - i - 1)][j];
     }
   }
   for (let i = 0; i < padSize; i++) {
-    let destRow = newRows - padSize + i;
-    let srcRow = newRows - padSize - 1 - i;
+    const destRow = newRows - padSize + i;
+    const srcRow = newRows - padSize - 1 - i;
     for (let j = 0; j < newCols; j++) {
       padded[destRow][j] = padded[srcRow][j];
     }
   }
-  // 左右镜像
   for (let j = 0; j < padSize; j++) {
     for (let i = 0; i < newRows; i++) {
       padded[i][j] = padded[i][padSize + (padSize - j - 1)];
     }
   }
   for (let j = 0; j < padSize; j++) {
-    let destCol = newCols - padSize + j;
-    let srcCol = newCols - padSize - 1 - j;
+    const destCol = newCols - padSize + j;
+    const srcCol = newCols - padSize - 1 - j;
     for (let i = 0; i < newRows; i++) {
       padded[i][destCol] = padded[i][srcCol];
     }
@@ -120,7 +142,6 @@ function padData(data: any, r: number, c: number) {
   return padded;
 }
 
-// 双三次插值获取温度
 function bicubicInterpolate(
   pen: leChartPen,
   paddedGrid: any,
@@ -146,7 +167,6 @@ function bicubicInterpolate(
   return Math.min(pen.max, Math.max(pen.min, result));
 }
 
-// 双三次插值权重函数
 function cubicWeight(x, a = -0.5) {
   x = Math.abs(x);
   if (x <= 1) return (a + 2) * x * x * x - (a + 3) * x * x + 1;
@@ -154,13 +174,15 @@ function cubicWeight(x, a = -0.5) {
   return 0;
 }
 
-// 构建温度 -> RGB 映射函数 (线性插值)
 function buildColorMap(minT: number, maxT: number, colorArray: string[]) {
-  const n = colorArray.length;
+  const colors =
+    Array.isArray(colorArray) && colorArray.length >= 2
+      ? colorArray
+      : defaultChartColors;
   const stops: any[] = [];
-  for (let i = 0; i < n; i++) {
-    const pos = i / (n - 1);
-    const rgb = colorToRgb(colorArray[i]);
+  for (let i = 0; i < colors.length; i++) {
+    const pos = i / (colors.length - 1);
+    const rgb = colorToRgb(colors[i]);
     stops.push({ pos, rgb });
   }
   return function (temp: number) {
@@ -171,7 +193,7 @@ function buildColorMap(minT: number, maxT: number, colorArray: string[]) {
       if (t <= stops[i + 1].pos) break;
     }
     const left = stops[i];
-    const right = stops[i + 1];
+    const right = stops[Math.min(i + 1, stops.length - 1)];
     if (t <= left.pos) return left.rgb;
     if (t >= right.pos) return right.rgb;
     const ratio = (t - left.pos) / (right.pos - left.pos);
@@ -181,6 +203,7 @@ function buildColorMap(minT: number, maxT: number, colorArray: string[]) {
     return { r, g, b };
   };
 }
+
 function colorToRgb(colorStr: string) {
   const tempElem = document.createElement('div');
   tempElem.style.color = colorStr;
@@ -189,7 +212,9 @@ function colorToRgb(colorStr: string) {
   const computed = window.getComputedStyle(tempElem).color;
   document.body.removeChild(tempElem);
   const match = computed.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if (!match) throw new Error(`无法解析颜色: ${colorStr}`);
+  if (!match) {
+    return { r: 24, g: 144, b: 255 };
+  }
   return {
     r: parseInt(match[1]),
     g: parseInt(match[2]),

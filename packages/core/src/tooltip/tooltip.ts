@@ -4,6 +4,7 @@ import { Meta2dStore } from '../store';
 import type { marked as Marked } from 'marked';
 import { getParent } from '../pen';
 import { makeSafeFn } from '../utils';
+import DOMPurify from 'dompurify';
 
 export class Tooltip {
   box: HTMLElement;
@@ -92,13 +93,20 @@ export class Tooltip {
     let marked: typeof Marked = globalThis.marked;
     const title = Tooltip.getTitle(pen);
     if (marked) {
-      this.text.innerHTML = marked(title);
+      // 保留 Markdown 展示能力，但在写入主文档前移除脚本、样式和嵌套执行上下文。
+      this.text.innerHTML = DOMPurify.sanitize(marked(title), {
+        USE_PROFILES: { html: true },
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link', 'style'],
+        FORBID_ATTR: ['style', 'srcdoc'],
+        ALLOW_DATA_ATTR: false,
+      });
       const a = this.text.getElementsByTagName('A');
       for (let i = 0; i < a.length; ++i) {
         a[i].setAttribute('target', '_blank');
+        a[i].setAttribute('rel', 'noopener noreferrer');
       }
     } else {
-      this.text.innerHTML = title;
+      this.text.textContent = title;
     }
     return oldElemRect;
   }

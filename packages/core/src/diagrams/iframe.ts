@@ -68,9 +68,12 @@ export function iframe(pen: Pen) {
     iframe.scrolling = pen.scrolling || 'no';
     iframe.frameBorder = '0';
     iframe.style.border = 'none';
-    iframe.src = pen.iframe;
+    iframe.sandbox.add('allow-forms', 'allow-scripts', 'allow-popups', 'allow-downloads');
+    iframe.referrerPolicy = 'no-referrer';
+    const iframeUrl = normalizeIframeUrl(pen.iframe);
+    iframe.src = iframeUrl;
     iframe.allowFullscreen = true;
-    pen.calculative.iframe = pen.iframe;
+    pen.calculative.iframe = iframeUrl;
     div.appendChild(iframe);
     generateAroundDiv(pen);
   }
@@ -104,8 +107,9 @@ function move(pen: Pen) {
 function beforeValue(pen: Pen, value: any) {
   if (value.iframe) {
     if (pen.calculative.singleton.div) {
-      pen.calculative.singleton.div.children[0].src = value.iframe;
-      pen.calculative.iframe = value.iframe;
+      const iframeUrl = normalizeIframeUrl(value.iframe);
+      pen.calculative.singleton.div.children[0].src = iframeUrl;
+      pen.calculative.iframe = iframeUrl;
     }
   }
 
@@ -178,6 +182,23 @@ function beforeValue(pen: Pen, value: any) {
     }
   }
   return value;
+}
+
+/** 仅允许 HTTP、HTTPS 和站内相对地址进入沙箱 iframe。 */
+function normalizeIframeUrl(value: unknown) {
+  const candidate = String(value || '').trim();
+  if (!candidate || /[\u0000-\u001f\u007f]/.test(candidate) || candidate.startsWith('\\') || candidate.startsWith('//')) {
+    return 'about:blank';
+  }
+  if (candidate.startsWith('/') || candidate.startsWith('./') || candidate.startsWith('../')) {
+    return candidate;
+  }
+  try {
+    const url = new URL(candidate);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : 'about:blank';
+  } catch {
+    return 'about:blank';
+  }
 }
 
 function mouseMove(pen: Pen, e: Point) {

@@ -1,2 +1,7 @@
 packages:
   - 'packages/*'
+allowBuilds:
+  # Vite 构建仅允许 esbuild 执行平台二进制安装脚本。
+  esbuild: true
+overrides:
+  'ws@>=7.0.0 <7.5.11': 7.5.11

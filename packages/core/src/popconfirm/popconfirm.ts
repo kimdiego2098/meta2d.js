@@ -152,7 +152,8 @@ export class Popconfirm {
 
   showModal(pen: Pen,pos:Point,title?:string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      this.text.innerHTML = title || '确认执行操作吗？';
+      // 确认标题只按纯文本显示，避免图元事件把 HTML 注入宿主页面。
+      this.text.textContent = title || '确认执行操作吗？';
       this.show(pen,pos);
       this.confirm.onclick = () => {
         resolve(true);

@@ -46,6 +46,8 @@ export class Dialog {
     this.body = document.createElement('div');
     this.iframe = document.createElement('iframe');
     this.iframe.setAttribute('frameborder', '0');
+    this.iframe.sandbox.add('allow-forms', 'allow-scripts', 'allow-popups', 'allow-downloads');
+    this.iframe.referrerPolicy = 'no-referrer';
     this.meta2dDiv = document.createElement('div');
 
     this.box.className = 'meta2d-dialog_mask';
@@ -242,8 +244,9 @@ export class Dialog {
       this.meta2dDiv.style.display = 'block';
     }
     if(isIframe && url !== this.url){
-      this.iframe.setAttribute('src', url);
-      this.url = url;
+      const iframeUrl = normalizeDialogUrl(url);
+      this.iframe.setAttribute('src', iframeUrl);
+      this.url = iframeUrl;
       urlChange = true;
     }
 
@@ -320,6 +323,23 @@ export class Dialog {
     this.close.onclick = undefined;
     this.dialogMeta2d?.destroy(true);
   } 
+}
+
+/** 将弹窗 iframe 地址限制为 HTTP、HTTPS 和站内相对地址。 */
+function normalizeDialogUrl(value: unknown) {
+  const candidate = String(value || '').trim();
+  if (!candidate || /[\u0000-\u001f\u007f]/.test(candidate) || candidate.startsWith('\\') || candidate.startsWith('//')) {
+    return 'about:blank';
+  }
+  if (candidate.startsWith('/') || candidate.startsWith('./') || candidate.startsWith('../')) {
+    return candidate;
+  }
+  try {
+    const url = new URL(candidate);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : 'about:blank';
+  } catch {
+    return 'about:blank';
+  }
 }
 
 function isSameOrigin(url) {

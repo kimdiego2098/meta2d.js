@@ -59,7 +59,8 @@ export class Message {
     this.icon.className = 'icon';
     this.text.className = 'text';
     this.icon.innerHTML = status[options.theme || 'info'].icon;
-    this.text.innerHTML = options.content;
+    // 运行态消息只按纯文本展示，避免图元事件把 HTML 注入主文档。
+    this.text.textContent = options.content || '';
 
     this.box.appendChild(this.icon);
     this.box.appendChild(this.text);
@@ -97,7 +98,7 @@ export class Message {
         `.meta2d-message{
            position:absolute;
            z-index:999;
-           transform: translateX(-50%); 
+           transform: translateX(-50%);
            padding:12px 16px;
            max-width:400px;
            background:#fff;

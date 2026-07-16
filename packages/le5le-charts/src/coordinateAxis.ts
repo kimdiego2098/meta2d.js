@@ -1,6 +1,7 @@
 import { scaleCompute, ScaleOption } from './normalizedAxis';
 import { leChartPen } from './common';
 import {getFont} from "@meta2d/core";
+import { getAxisSeries, getAxisXData } from './chartData';
 
 //用于绘制坐标轴
 export function coordinateAxis(ctx: CanvasRenderingContext2D, pen: leChartPen) {
@@ -13,15 +14,7 @@ export function coordinateAxis(ctx: CanvasRenderingContext2D, pen: leChartPen) {
   let r = w / 2;
   let scale = pen.calculative.canvas.store.data.scale;
 
-  let series = [];
-
-  if (pen.echarts) {
-    for (let i = 0; i < pen.echarts.option.series.length; i++) {
-      series.push(pen.echarts.option.series[i].data);
-    }
-  } else {
-    series = pen.data;
-  }
+  const series = getAxisSeries(pen);
   let collection_data = [];
   for (let i = 0; i < series.length; i++) {
     collection_data = collection_data.concat(series[i]);
@@ -32,9 +25,9 @@ export function coordinateAxis(ctx: CanvasRenderingContext2D, pen: leChartPen) {
     splitNumber: 5,
   };
   let normalizedOption = scaleCompute(initOption);
-  let num = pen.echarts
-    ? pen.echarts.option.xAxis.data.length
-    : pen.xAxisData.length;
+  const pointCount = Math.max(...series.map((item) => item.length), 1);
+  const xAxisData = getAxisXData(pen, pointCount);
+  let num = Math.max(xAxisData.length, pointCount, 1);
   ctx.beginPath();
   ctx.strokeStyle = '#BFBFBF';
   ctx.lineWidth = 6 * scale;
@@ -91,7 +84,7 @@ export function coordinateAxis(ctx: CanvasRenderingContext2D, pen: leChartPen) {
   //x轴下标绘制
   ctx.beginPath();
   ctx.strokeStyle = '#BFBFBF';
-  let xData = pen.echarts ? pen.echarts.option.xAxis.data : pen.xAxisData;
+  let xData = xAxisData;
   let xdataX = 0;
   for (let i = 0; i < xData.length; i++) {
     xdataX = x + (1 + dash / 2) + (dash + 1) * i;

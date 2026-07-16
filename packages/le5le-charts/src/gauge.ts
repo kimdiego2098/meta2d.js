@@ -1,5 +1,29 @@
 import { getValidValue, leChartPen } from './common';
 import {getFont} from "@meta2d/core";
+import { finiteNumber } from './chartData';
+
+type GaugeAxisLine = [number, string];
+
+const defaultAxisLine: GaugeAxisLine[] = [
+  [0.3, '#67c23a'],
+  [0.7, '#e6a23c'],
+  [1, '#f56c6c'],
+];
+
+function normalizeAxisLine(value: any): GaugeAxisLine[] {
+  if (Array.isArray(value) && Array.isArray(value[0])) {
+    const lines = value
+      .map((item) => [finiteNumber(item?.[0], 1), `${item?.[1] || '#1890ff'}`] as GaugeAxisLine)
+      .filter((item) => item[0] > 0);
+    return lines.length ? lines : [...defaultAxisLine];
+  }
+
+  if (Array.isArray(value) && value.length >= 2) {
+    return [[finiteNumber(value[0], 1), `${value[1] || '#1890ff'}`]];
+  }
+
+  return [...defaultAxisLine];
+}
 
 //仪表全盘
 export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
@@ -23,29 +47,43 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
     endAngle: -45,
     min: 0,
     max: 100,
+    value: 0,
+    unit: '%',
     splitNumber: 10,
   };
   //对echarts写法做兼容性处理
   if (pen.echarts && pen.echarts.option) {
-    let series = pen.echarts.option.series[0];
-    pen.startAngle = series.startAngle || basicConfigure.startAngle;
-    pen.endAngle = series.endAngle || basicConfigure.endAngle;
-    pen.min = series.min || basicConfigure.min;
-    pen.max = series.max || basicConfigure.max;
-    pen.axisLine = series.axisLine.lineStyle.color;
-    pen.unit = series.detail.formatter.replace('{value}', '');
-    pen.value = series.data[0].value;
-    pen.splitNumber = series.splitNumber || basicConfigure.splitNumber;
+    let series = Array.isArray(pen.echarts.option.series)
+      ? pen.echarts.option.series[0]
+      : undefined;
+    if (series) {
+      pen.startAngle = series.startAngle || basicConfigure.startAngle;
+      pen.endAngle = series.endAngle || basicConfigure.endAngle;
+      pen.min = finiteNumber(series.min, basicConfigure.min);
+      pen.max = finiteNumber(series.max, basicConfigure.max);
+      pen.axisLine = series.axisLine?.lineStyle?.color;
+      pen.unit = series.detail?.formatter?.replace?.('{value}', '') || pen.unit;
+      pen.value = finiteNumber(series.data?.[0]?.value, pen.value || 0);
+      pen.splitNumber = finiteNumber(series.splitNumber, basicConfigure.splitNumber);
+    }
   }
 
   pen = { ...basicConfigure, ...pen };
+  pen.min = finiteNumber(pen.min, basicConfigure.min);
+  pen.max = finiteNumber(pen.max, basicConfigure.max);
+  if (pen.max === pen.min) {
+    pen.max = pen.min + 100;
+  }
+  pen.value = finiteNumber(pen.value, pen.min);
+  pen.value = Math.min(pen.max, Math.max(pen.min, pen.value));
+  pen.splitNumber = Math.max(1, finiteNumber(pen.splitNumber, basicConfigure.splitNumber));
+  const axisLine = normalizeAxisLine(pen.axisLine);
+  pen.axisLine = axisLine as any;
   let r = w > h ? ((h / 2) * 9) / 10 : ((w / 2) * 9) / 10;
   let centerX = x + w / 2;
   let centerY = y + h / 2;
-  let value = pen.echarts
-    ? pen.echarts.option.series[0].data[0].value
-    : pen.value;
-  let pointColor: string;
+  let value = pen.value;
+  let pointColor: string = axisLine[axisLine.length - 1]?.[1] || '#1890ff';
   let gap = pen.startAngle - pen.endAngle;
   let bgColor = pen.background || '#E6EBF8';
 
@@ -66,16 +104,16 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
   ctx.closePath();
 
   let bili = 0;
-  if (pen.axisLine && !pen.isClock) {
-    for (let i = pen.axisLine.length - 1; i >= 0; i--) {
-      if (pen.axisLine[i][0] * (pen.max - pen.min) < value) {
-        bili = pen.axisLine[i][0];
+  if (axisLine && !pen.isClock) {
+    for (let i = axisLine.length - 1; i >= 0; i--) {
+      if (axisLine[i][0] * (pen.max - pen.min) < value) {
+        bili = axisLine[i][0];
       } else {
         bili = (value - pen.min) / (pen.max - pen.min);
-        pointColor = pen.axisLine[i][1];
+        pointColor = axisLine[i][1];
       }
       ctx.beginPath();
-      ctx.strokeStyle = pen.axisLine[i][1];
+      ctx.strokeStyle = axisLine[i][1];
       ctx.arc(
         centerX,
         centerY,
@@ -289,7 +327,7 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
       centerY + r / 2
     );
   } else {
-    ctx.fillText(value + ' ' + (pen.unit || ''), centerX, centerY + r / 2);
+    ctx.fillText(`${getValidValue(value, 1) ?? 0} ${pen.unit || ''}`, centerX, centerY + r / 2);
   }
   ctx.fill();
 
@@ -325,8 +363,9 @@ function onAdd(pen: leChartPen) {
       );
     }, 1000);
   } else {
-    const tem = pen.value;
-    pen.value = 0;
+    const min = finiteNumber(pen.min, 0);
+    const tem = finiteNumber(pen.value, min);
+    pen.value = min;
     pen.frames = [
       {
         duration: 2000,

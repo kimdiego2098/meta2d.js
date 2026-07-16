@@ -1,5 +1,5 @@
 import {Pen, setElemImg, setElemPosition} from "../pen";
-
+import DOMPurify from 'dompurify';
 interface HtmlPen extends Pen {
   html: {
     content: string;
@@ -30,7 +30,10 @@ export function htmlDom(pen: HtmlPen) {
       : document.createElement('div');
 
     if (pen.html.iframe) {
-      (context as HTMLIFrameElement).srcdoc = pen.html.content || '';
+      const iframe = context as HTMLIFrameElement;
+      iframe.sandbox.add('allow-forms', 'allow-scripts', 'allow-popups', 'allow-downloads');
+      iframe.referrerPolicy = 'no-referrer';
+      iframe.srcdoc = sanitizeHtmlContent(pen.html.content);
       (context as HTMLIFrameElement).onload = () => {
         context.style.overflow = 'hidden';
         context.style.border = 'none';
@@ -38,7 +41,7 @@ export function htmlDom(pen: HtmlPen) {
         updateRawImg(pen);
       };
     } else {
-      context.innerHTML = pen.html.content || '';
+      context.innerHTML = sanitizeHtmlContent(pen.html.content);
     }
     context.style.position = 'absolute';
     context.style.outline = 'none';
@@ -56,6 +59,16 @@ export function htmlDom(pen: HtmlPen) {
 
   setDomScale(pen);
   return path;
+}
+
+/** 清理 HTML 图元内容并禁止任何可嵌套执行上下文或事件脚本进入画布 DOM。 */
+function sanitizeHtmlContent(content: string) {
+  return DOMPurify.sanitize(content || '', {
+    USE_PROFILES: {html: true},
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link', 'style'],
+    FORBID_ATTR: ['style', 'srcdoc'],
+    ALLOW_DATA_ATTR: false,
+  });
 }
 
 function destroy(pen: any) {

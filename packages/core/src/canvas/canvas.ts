@@ -151,6 +151,22 @@ import { getFont } from '../pen/render';
 import { getEasingFunction } from '../utils/easing';
 
 export const movingSuffix = '-moving' as const;
+
+/** 将图元文本拆成可编辑行并只通过文本节点写入输入层，避免把文本内容解释成 HTML。 */
+function setSafeInputText(input: HTMLElement, value: string) {
+  const lines = value.replace(/\x20/g, '\u00a0').split(/[\t\r\n]/);
+  input.replaceChildren(document.createTextNode(lines[0] || ''));
+  for (let index = 1; index < lines.length; index++) {
+    const line = document.createElement('div');
+    if (lines[index]) {
+      line.textContent = lines[index];
+    } else {
+      line.appendChild(document.createElement('br'));
+    }
+    input.appendChild(line);
+  }
+}
+
 export class Canvas {
   canvas = document.createElement('canvas');
   offscreen = createOffscreen() as HTMLCanvasElement;
@@ -8058,11 +8074,7 @@ export class Canvas {
 
     //value和innerText问题
     const preInputText = pen.calculative.tempText === undefined? (pen.text + '' || '') : pen.calculative.tempText;
-    const textArr = preInputText.replace(/\x20/g, '&nbsp;').split(/[\s\n]/);
-    const finalText = `${textArr.join('</div><div>')}</div>`
-      .replace('</div>', '')
-      .replace(/\<div\>\<\/div\>/g, '<div><br></div>');
-    this.inputDiv.innerHTML = finalText;
+    setSafeInputText(this.inputDiv, preInputText);
     // this.inputDiv.style.fontSize = pen.calculative.fontSize + 'px';
     // this.inputDiv.style.color = getTextColor(pen, this.store);
     this.inputParent.style.left =

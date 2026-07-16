@@ -3,10 +3,28 @@ import { Point } from '@meta2d/core/src/point';
 import { Rect } from '@meta2d/core/src/rect';
 import { calcRightBottom, calcTextLines, deepClone, makeSafeFn } from '@meta2d/core';
 
+const defaultTableData = [
+  ['名称', '数值', '状态'],
+  ['设备 A', '--', '正常'],
+  ['设备 B', '--', '待机'],
+];
+
+function ensureTableData(pen: formPen) {
+  const source = Array.isArray(pen.data) && pen.data.length ? pen.data : defaultTableData;
+  const rows = source.map((row: any) => (Array.isArray(row) ? row : [row]));
+  const colCount = Math.max(1, ...rows.map((row: any[]) => row.length));
+  pen.data = rows.map((row: any[]) =>
+    Array.from({ length: colCount }, (_item, index) => (row[index] == null ? '' : row[index]))
+  );
+  pen.rowHeight ||= 40;
+  pen.colWidth ||= 150;
+}
+
 export function table2(ctx: CanvasRenderingContext2D, pen: formPen) {
+  ensureTableData(pen);
   if (!pen.onAdd) {
     pen.onAdd = onAdd;
-    if (!pen.rowPos || !pen.colPos || !pen.calculative.maxOffsetY) {
+    if (!pen.rowPos || !pen.colPos || pen.calculative.maxOffsetY === undefined) {
       pen.onAdd(pen);
     }
     pen.onMouseMove = onMouseMove;
@@ -20,12 +38,12 @@ export function table2(ctx: CanvasRenderingContext2D, pen: formPen) {
     pen.onWheel = onWheel;
     pen.onDestroy = onDestroy;
   }
-  if(pen.data.length !== pen.rowPos.length){
+  if(pen.data.length !== pen.rowPos?.length){
     pen.initWorldRect = null;
     pen.calculative.isUpdateData = true;
     pen.onValue(pen);
   }
-  if(pen.data[0].length !== pen.colPos.length){
+  if(pen.data[0].length !== pen.colPos?.length){
     pen.initWorldRect = null;
     pen.calculative.isUpdateData = true;
     pen.onValue(pen);

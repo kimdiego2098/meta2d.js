@@ -379,7 +379,8 @@ export class Meta2d {
             });
           }
         }
-        window.open(url, e.params ?? '_blank');
+        // 外部链接不保留 opener，避免新页面反向控制组态运行窗口。
+        window.open(url, e.params ?? '_blank', 'noopener,noreferrer');
         return;
       }
       console.warn('[meta2d] Link param is not a string');
