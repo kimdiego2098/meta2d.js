@@ -1,5 +1,7 @@
-import {Point} from "../../types";
+import type {Point} from "../../types";
 import {Vector3D} from "../math";
+
+export * from "./grid";
 
 /**
  * @description 透视变换
