@@ -9,8 +9,6 @@ import {
   getter,
   formatTime,
   setter,
-  InstanceDebouncer,
-  makeSafeFn,
   makeSafeFunctionString,
 } from '@meta2d/core';
 import type { Options } from '@meta2d/core';
@@ -75,19 +73,131 @@ export interface ChartPen extends Pen {
     timeKeys?: string[]; // 时间键
     dataMap?:any; // 数据映射，sql 查询结果的映射
     autoGetTime: boolean; // 趋势图是否自动获取时间
-    initJs?: string; // 初始化js
+    /** ECharts 初始化参数与 setOption 配置分离，避免把渲染器字段写入 option。 */
+    initOptions?: {
+      renderer?: 'canvas' | 'svg';
+      devicePixelRatio?: number;
+    };
   };
   calculative?: {
     partialOption?: any; // 部分更新的 option
   } & Pen['calculative'];
 
+  /** ThingsScada 图表运行策略在渲染前限制数据量、渐进阈值和动画阈值。 */
+  scadaChartPerformancePolicy?: {
+    maxDataPoints: number;
+    progressiveThreshold: number;
+    animationThreshold: number;
+    updateIntervalMilliseconds: number;
+    sampling: 'none' | 'lttb' | 'average';
+  };
+
   // 缩放 防抖
   debounceTime?: number;
-  scaleFn?: any;
-  debounceScale?: any;
-  resizeFn?: any;
-  debounceResize?: any;
   // beforeScale: number;
+}
+
+/** 图表异步任务只保存在 calculative 单例中，销毁图元时可以一次性取消且不会污染持久化文档。 */
+function scheduleChartTask(pen: ChartPen, callback: () => void, delay = 0): void {
+  const singleton = pen.calculative?.singleton as any;
+  if (!singleton) return;
+  const tasks = singleton.tasks || (singleton.tasks = new Set<ReturnType<typeof setTimeout>>());
+  const timer = setTimeout(() => {
+    tasks.delete(timer);
+    if (!singleton.echart || !singleton.div?.isConnected) return;
+    callback();
+  }, delay);
+  tasks.add(timer);
+}
+
+/** resize 和 scale 的命名任务在同一图元上只保留最后一次调用。 */
+function scheduleNamedChartTask(pen: ChartPen, name: 'resize' | 'scale', callback: () => void, delay: number): void {
+  const singleton = pen.calculative?.singleton as any;
+  if (!singleton) return;
+  const tasks = singleton.namedTasks || (singleton.namedTasks = new Map<string, ReturnType<typeof setTimeout>>());
+  const previous = tasks.get(name);
+  if (previous) clearTimeout(previous);
+  const timer = setTimeout(() => {
+    tasks.delete(name);
+    if (!singleton.echart || !singleton.div?.isConnected) return;
+    callback();
+  }, delay);
+  tasks.set(name, timer);
+}
+
+/** 图表销毁时取消普通任务、命名防抖任务和地图请求，禁止离开页面后继续回写旧实例。 */
+function clearChartRuntimeTasks(pen: ChartPen): void {
+  const singleton = pen.calculative?.singleton as any;
+  singleton?.tasks?.forEach((timer: ReturnType<typeof setTimeout>) => clearTimeout(timer));
+  singleton?.tasks?.clear();
+  singleton?.namedTasks?.forEach((timer: ReturnType<typeof setTimeout>) => clearTimeout(timer));
+  singleton?.namedTasks?.clear();
+  singleton?.mapAbortController?.abort();
+  delete singleton?.mapAbortController;
+}
+
+/** 每次 setOption 都从正式策略生成运行副本，硬上限截断旧点且不修改工程中保存的原 option。 */
+function applyChartPerformancePolicy(pen: ChartPen, option: any): any {
+  const policy = pen.scadaChartPerformancePolicy;
+  if (!policy || !option || typeof option !== 'object') return option;
+  const next = {
+    ...option,
+    animationThreshold: policy.animationThreshold,
+    progressiveThreshold: policy.progressiveThreshold,
+  };
+  const rawSeries = Array.isArray(option.series) ? option.series : option.series ? [option.series] : [];
+  if (!rawSeries.length) return next;
+  const series = rawSeries.map((item: any) => {
+    if (!item || typeof item !== 'object') return item;
+    const data = Array.isArray(item.data) && item.data.length > policy.maxDataPoints
+      ? item.data.slice(-policy.maxDataPoints)
+      : item.data;
+    return {
+      ...item,
+      ...(data === item.data ? {} : { data }),
+      ...(policy.sampling === 'none' ? {} : { sampling: policy.sampling }),
+      ...(policy.progressiveThreshold > 0 ? { progressiveThreshold: policy.progressiveThreshold } : {}),
+    };
+  });
+  next.series = Array.isArray(option.series) ? series : series[0];
+  return next;
+}
+
+/** 主题默认色只在送入 ECharts 的运行副本中解析，用户保存的显式十六进制颜色保持原值和最高优先级。 */
+function resolveChartThemeVariables(value: any, cache = new Map<string, string>()): any {
+  if (typeof value === 'string') {
+    const match = /^var\((--[\w-]+)\)$/.exec(value.trim());
+    if (!match || typeof document === 'undefined') return value;
+    if (cache.has(match[1])) return cache.get(match[1]);
+    const scope = document.querySelector<HTMLElement>('.scada-editor') || document.documentElement;
+    const resolved = getComputedStyle(scope).getPropertyValue(match[1]).trim() || value;
+    cache.set(match[1], resolved);
+    return resolved;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 200 && value.every((item) => typeof item === 'number' || Array.isArray(item) && item.every((entry) => typeof entry === 'number'))) return value;
+    let resolvedArray: unknown[] | undefined;
+    value.forEach((item, index) => {
+      const resolvedItem = resolveChartThemeVariables(item, cache);
+      if (!Object.is(resolvedItem, item)) {
+        resolvedArray ||= [...value];
+        resolvedArray[index] = resolvedItem;
+      }
+    });
+    return resolvedArray || value;
+  }
+  if (value && typeof value === 'object') {
+    let resolvedObject: Record<string, unknown> | undefined;
+    Object.keys(value).forEach((key) => {
+      const resolvedItem = resolveChartThemeVariables(value[key], cache);
+      if (!Object.is(resolvedItem, value[key])) {
+        resolvedObject ||= { ...value };
+        resolvedObject[key] = resolvedItem;
+      }
+    });
+    return resolvedObject || value;
+  }
+  return value;
 }
 
 function safeSetOption(
@@ -104,7 +214,8 @@ function safeSetOption(
     return false;
   }
   try {
-    chart.setOption(option, opts as any);
+    const runtimeOption = applyChartPerformancePolicy(pen, option);
+    chart.setOption(resolveChartThemeVariables(runtimeOption), opts as any);
     return true;
   } catch (error) {
     console.error('[meta2d:echarts] setOption failed.', {
@@ -165,16 +276,20 @@ function onRenderPenRaw(pen: ChartPen) {
   setElemPosition(pen, div);
   safeResize(pen);
   chart.getZr?.().flush?.();
-  const canvas = chart.getRenderedCanvas?.({
-    pixelRatio: 2,
-  });
+  // ECharts 6 仅允许 Canvas 渲染器直接导出画布，SVG 继续走下方数据地址路径。
+  const canvas = chart.getZr?.().painter?.getType?.() === 'canvas'
+    ? chart.renderToCanvas({ pixelRatio: 2 })
+    : undefined;
   if (canvas?.width && canvas?.height) {
     setRawImg(pen, canvas);
     return;
   }
 
   const img = new Image();
-  img.onload = () => setRawImg(pen, img);
+  img.onload = () => {
+    if (!pen.calculative?.singleton?.echart) return;
+    setRawImg(pen, img);
+  };
   try {
     img.src = chart.getDataURL({
       pixelRatio: 2,
@@ -187,10 +302,51 @@ function onRenderPenRaw(pen: ChartPen) {
   }
 }
 
+/** 动态地图请求绑定当前图表实例的 AbortController，成功后只向仍存活的实例注册和渲染。 */
+async function loadChartGeoJson(pen: ChartPen, echarts: any): Promise<void> {
+  const singleton = pen.calculative?.singleton as any;
+  if (!singleton || !pen.echarts.geoUrl || !pen.echarts.geoName) return;
+  singleton.mapAbortController?.abort();
+  const controller = new AbortController();
+  singleton.mapAbortController = controller;
+  try {
+    const response = await fetch(pen.echarts.geoUrl, { signal: controller.signal, credentials: 'same-origin' });
+    if (!response.ok) throw new Error(`ECHARTS_GEO_HTTP_${response.status}`);
+    const text = await response.text();
+    const data = JSON.parse(text);
+    if (!data || (data.constructor !== Object && data.constructor !== Array)) throw new Error('ECHARTS_GEO_PAYLOAD_INVALID');
+    if (controller.signal.aborted || singleton.echart !== pen.calculative?.singleton?.echart) return;
+    echarts.registerMap(pen.echarts.geoName, data);
+    singleton.echartsReady = true;
+    safeSetOption(
+      pen,
+      updateOption(
+        pen.echarts.option,
+        pen.calculative.canvas.store.data.scale,
+        pen.calculative.canvas.store.options
+      ),
+      true
+    );
+    safeResize(pen);
+    scheduleChartTask(pen, () => onRenderPenRaw(pen), 300);
+  } catch (error: any) {
+    if (error?.name !== 'AbortError') {
+      console.error('[meta2d:echarts] geo request failed.', { penId: pen.id, error });
+    }
+  } finally {
+    if (singleton.mapAbortController === controller) delete singleton.mapAbortController;
+  }
+}
+
 export function echarts(pen: ChartPen): Path2D {
   let echarts = globalThis.echarts;
   if (!pen.echarts || !echarts) {
     return;
+  }
+  // 普通显隐和状态组隐藏都不得因后续画布重绘重新创建已销毁的图表实例和地图请求。
+  if (pen.visible === false || pen.calculative?.visible === false || pen.calculative?.stateHidden) {
+    destory(pen);
+    return new Path2D();
   }
 
   if (typeof pen.echarts === 'string') {
@@ -238,7 +394,7 @@ export function echarts(pen: ChartPen): Path2D {
 
     // 3. 解析echarts数据
     pen.calculative.singleton.div = div;
-    pen.calculative.singleton.echart = echarts.init(div, pen.echarts.theme);
+    pen.calculative.singleton.echart = echarts.init(div, pen.echarts.theme, pen.echarts.initOptions);
     initEvent(pen);
     pen.calculative.singleton.echartsReady = true;
     if (pen.echarts.geoName && !echarts.getMap(pen.echarts.geoName)) {
@@ -246,72 +402,25 @@ export function echarts(pen: ChartPen): Path2D {
         echarts.registerMap(pen.echarts.geoName, pen.echarts.geoJson);
       } else if (pen.echarts.geoUrl) {
         pen.calculative.singleton.echartsReady = false;
-        fetch(pen.echarts.geoUrl).then((e) => {
-          e.text().then((data: any) => {
-            if (typeof data === 'string') {
-              try {
-                data = JSON.parse(data);
-              } catch {}
-            }
-            if (data.constructor !== Object && data.constructor !== Array) {
-              console.warn('Invalid data:', data);
-              return;
-            }
-            echarts.registerMap(pen.echarts.geoName, data);
-            pen.calculative.singleton.echartsReady = true;
-            safeSetOption(
-              pen,
-              updateOption(
-                pen.echarts.option,
-                pen.calculative.canvas.store.data.scale,
-                pen.calculative.canvas.store.options
-              ),
-              true
-            );
-            safeResize(pen);
-            setTimeout(() => onRenderPenRaw(pen), 300);
-          });
-        });
+        void loadChartGeoJson(pen, echarts);
       }
     }
 
     // 4. 加载echarts
     if (pen.calculative.singleton.echartsReady) {
       // 初始化时，等待父div先渲染完成，避免初始图表控件太大。
-      setTimeout(() => {
-        if(pen.echarts.initJs){
-          let fn = makeSafeFn(
-            pen.calculative.canvas.store.options,
-            'myChart',
-            'context',
-            `return async function () { ${pen.echarts.initJs}}`
-          );
-          const initFn = fn(pen.calculative.singleton.echart, {
-            meta2d: this,
-            pen: pen,
-          });
-          initFn?.().then((option) => {
-            if (option) {
-              const applied = safeSetOption(pen, option, true);
-              if (applied) {
-                let _option = pen.calculative.singleton.echart.getOption();
-                pen.echarts.option = _option;
-                setTimeout(() => onRenderPenRaw(pen), 300);
-              }
-            }
-          });
-        }else{
-          safeSetOption(
-            pen,
-            updateOption(
-              pen.echarts.option,
-              pen.calculative.canvas.store.data.scale,
-              pen.calculative.canvas.store.options
-            ),
-            true
-          );
-        }
-        setTimeout(() => onRenderPenRaw(pen), 300);
+      scheduleChartTask(pen, () => {
+        // 初始化脚本只在 ThingsScada 隔离 Worker 中执行，运行画布仅消费已提交 option。
+        safeSetOption(
+          pen,
+          updateOption(
+            pen.echarts.option,
+            pen.calculative.canvas.store.data.scale,
+            pen.calculative.canvas.store.options
+          ),
+          true
+        );
+        scheduleChartTask(pen, () => onRenderPenRaw(pen), 300);
       });
     }
   }
@@ -320,52 +429,44 @@ export function echarts(pen: ChartPen): Path2D {
 }
 
 
-export function initEvent(pen: Pen) {
-  const _chart = pen.calculative.singleton.echart;
+/** 释放当前实例登记的 ZRender 事件，重复进入页面时不会叠加旧处理器。 */
+function releaseChartEventHandlers(pen: ChartPen): void {
+  const singleton = pen.calculative?.singleton as any;
+  const zr = singleton?.echart?.getZr?.();
+  singleton?.eventHandlers?.forEach((item: { name: string; handler: (params: unknown) => void }) => zr?.off?.(item.name, item.handler));
+  singleton?.eventHandlers?.splice(0);
+}
+
+/** 图表交互事件只绑定白名单 ZRender 名称，条件和延时动作继续复用 Meta2D 正式执行链。 */
+export function initEvent(pen: ChartPen) {
+  const chart = pen.calculative.singleton.echart;
   const eventNames = ['click', 'dblclick', 'mousedown', 'mousemove', 'mouseup', 'mouseover', 'mouseout', 'globalout', 'contextmenu'];
-  // eventNames.forEach((eventName) => {
-  //   let name = eventNameMap[eventName]||eventName;
-  //   _chart.getZr().off(name);
-  // });
-  pen.events?.forEach((event)=>{
-    if (event.actions && event.actions.length) {
-      if(eventNames.includes(eventNameMap[event.name]||event.name)){
-        _chart.getZr().on(eventNameMap[event.name]||event.name, (params) => {
-          let flag = false;
-          if (event.conditions && event.conditions.length) {
-            if (event.conditionType === 'and') {
-              flag = event.conditions.every((condition) => {
-                return  pen.calculative.canvas.parent.judgeCondition(pen, condition.key, condition);
-              });
-            } else if (event.conditionType === 'or') {
-              flag = event.conditions.some((condition) => {
-                return  pen.calculative.canvas.parent.judgeCondition(pen, condition.key, condition);
-              });
-            }
-          } else {
-            flag = true;
-          }
-          if (flag) {
-            event.actions.forEach((action) => {
-              if(action.timeout){
-                let timer = setTimeout(()=>{
-                  if ( pen.calculative.canvas.parent.events[action.action]) {
-                    pen.calculative.canvas.parent.events[action.action](pen, action, params);
-                    clearTimeout(timer);
-                    timer = null;
-                  }
-                },action.timeout);
-              }else{
-                if (pen.calculative.canvas.parent.events[action.action]) {
-                  pen.calculative.canvas.parent.events[action.action](pen, action, params);
-                }
-              }
-            });
-          }
-        });
+  const singleton = pen.calculative.singleton as any;
+  const handlers = singleton.eventHandlers || (singleton.eventHandlers = []);
+  releaseChartEventHandlers(pen);
+  pen.events?.forEach((event) => {
+    const name = eventNameMap[event.name] || event.name;
+    if (!event.actions?.length || !eventNames.includes(name)) return;
+    const handler = (params: unknown) => {
+      let matched = !event.conditions?.length;
+      if (event.conditions?.length && event.conditionType === 'and') {
+        matched = event.conditions.every((condition) => pen.calculative.canvas.parent.judgeCondition(pen, condition.key, condition));
+      } else if (event.conditions?.length && event.conditionType === 'or') {
+        matched = event.conditions.some((condition) => pen.calculative.canvas.parent.judgeCondition(pen, condition.key, condition));
       }
-    }
-  })
+      if (!matched) return;
+      event.actions.forEach((action) => {
+        const execute = () => {
+          const actionHandler = pen.calculative.canvas.parent.events[action.action];
+          actionHandler?.(pen, action, params);
+        };
+        if (action.timeout) scheduleChartTask(pen, execute, action.timeout);
+        else execute();
+      });
+    };
+    chart.getZr().on(name, handler);
+    handlers.push({ name, handler });
+  });
 }
 
 // function onAdd(pen: ChartPen) {
@@ -373,14 +474,20 @@ export function initEvent(pen: Pen) {
 // }
 
 function destory(pen: Pen) {
-  if (pen.calculative.singleton && pen.calculative.singleton.div) {
-    pen.calculative.singleton.div.remove();
-    let echarts = globalThis.echarts;
-    echarts && echarts.dispose(pen.calculative.singleton.echart);
-
-    delete pen.calculative.singleton.div;
-    delete pen.calculative.singleton.echart;
-  }
+  const chartPen = pen as ChartPen;
+  const singleton = chartPen.calculative?.singleton as any;
+  if (!singleton) return;
+  clearChartRuntimeTasks(chartPen);
+  releaseChartEventHandlers(chartPen);
+  const echarts = globalThis.echarts;
+  if (singleton.echart) echarts?.dispose(singleton.echart);
+  singleton.div?.remove();
+  delete singleton.div;
+  delete singleton.echart;
+  delete singleton.echartsReady;
+  delete chartPen.calculative.img;
+  delete chartPen.calculative.imgNaturalWidth;
+  delete chartPen.calculative.imgNaturalHeight;
 }
 
 function move(pen: Pen) {
@@ -390,11 +497,7 @@ function move(pen: Pen) {
 
 function resize(pen: ChartPen) {
   if(pen.debounceTime){
-    if(!pen.resizeFn){
-      pen.resizeFn = resizeFn;
-      pen.debounceResize = InstanceDebouncer.debounce(pen, 'resizeFn', pen.debounceTime);
-    }
-    pen.debounceResize(pen);
+    scheduleNamedChartTask(pen, 'resize', () => resizeFn(pen), pen.debounceTime);
   }else{
     resizeFn(pen);
   }
@@ -410,11 +513,7 @@ function resizeFn(pen: ChartPen) {
 
 function scale(pen: ChartPen) {
   if(pen.debounceTime){
-    if(!pen.scaleFn){
-      pen.scaleFn = scaleFn;
-      pen.debounceScale = InstanceDebouncer.debounce(pen, 'scaleFn', pen.debounceTime);
-    }
-    pen.debounceScale(pen);
+    scheduleNamedChartTask(pen, 'scale', () => scaleFn(pen), pen.debounceTime);
   }else{
     scaleFn(pen);
   }
@@ -433,7 +532,7 @@ function scaleFn(pen: ChartPen) {
   // let ratio: number = pen.calculative.canvas.store.data.scale / pen.beforeScale;
   // updateOption(option, ratio);
   if (pen.echarts.geoName && !echarts.getMap(pen.echarts.geoName)) return;
-  if(!(pen.echarts.diabled||pen.echarts.disabled)&&!pen.echarts.initJs){
+  if(!(pen.echarts.diabled||pen.echarts.disabled)){
     if(pen.echarts.option?.dataZoom){
       //用户调整dataZoom后
       const options =pen.calculative.singleton.echart.getOption();

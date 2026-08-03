@@ -118,8 +118,11 @@ function initRect(pen: formPen) {
 
 function calcBallRect(pen: formPen) {
   const height = pen.calculative.barRect.height * 3.5;
-  const progress =
-    (pen.calculative.barRect.width * (pen.value as number)) / 100;
+  // 滑块位置必须按右栏最小值和最大值归一化，不能固定解释成百分比。
+  const minimum = Number.isFinite(Number(pen.min)) ? Number(pen.min) : 0;
+  const maximum = Number.isFinite(Number(pen.max)) && Number(pen.max) > minimum ? Number(pen.max) : minimum + 1;
+  const value = Math.max(minimum, Math.min(maximum, Number(pen.value) || minimum));
+  const progress = pen.calculative.barRect.width * (value - minimum) / (maximum - minimum);
   pen.calculative.ballRect = {
     x: progress,
     y: (pen.calculative.worldRect.height - height) / 2,
@@ -136,33 +139,24 @@ function mouseDown(pen: formPen, e: Point) {
   if(pen.disabled){
     return;
   }
-  let value = 0;
   const scale = pen.calculative.canvas.store.data.scale;
   const pos = e.x - pen.calculative.worldRect.x - 20*scale;
-  if (pos > pen.calculative.barRect.width) {
-    value = 100;
-  }else{
-    let _value = (pos / pen.calculative.barRect.width) * 100;
-    if(_value < 1){
-      value= 0
-    }else if(_value > 99){
-      value = 100;
-    }else{
-      value = Math.round(_value);
-    }
-    // let value = Math.round((pos / pen.calculative.barRect.width) * 100);
-    if (value < pen.min || value > pen.max) {
-      return;
-    }
-    if (value < 0 || value > 100) {
-      return;
-    }
+  // 候选值先按量程换算并吸附步长，再交给运行权限与确认链。
+  const minimum = Number.isFinite(Number(pen.min)) ? Number(pen.min) : 0;
+  const maximum = Number.isFinite(Number(pen.max)) && Number(pen.max) > minimum ? Number(pen.max) : minimum + 1;
+  const step = Number.isFinite(Number(pen.step)) && Number(pen.step) > 0 ? Number(pen.step) : 1;
+  const ratio = Math.max(0, Math.min(1, pos / pen.calculative.barRect.width));
+  const rawValue = minimum + ratio * (maximum - minimum);
+  const value = Math.max(minimum, Math.min(maximum, minimum + Math.round((rawValue - minimum) / step) * step));
+  if (pen.disableDefaultClick) {
+    pen.calculative.formCandidateValue = value;
+  } else {
+    pen.value = value;
+    calcBallRect(pen);
+    pen.calculative.text = pen.value + pen.unit;
+    calcTextRect(pen);
+    pen.calculative.canvas.store.emitter.emit('valueUpdate', pen);
   }
-  pen.value = value;
-  calcBallRect(pen);
-  pen.calculative.text = pen.value + pen.unit;
-  calcTextRect(pen);
-  pen.calculative.canvas.store.emitter.emit('valueUpdate', pen);
   pen.calculative.canvas.render();
 }
 

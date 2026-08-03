@@ -6,6 +6,11 @@ const iframes:{
   [key: string]: HTMLElement;
 } = {};
 
+/** iframe 沙箱只开放当前产品明确支持且不破坏同源隔离的能力。 */
+const allowedIframeSandboxTokens = new Set(['allow-forms', 'allow-scripts', 'allow-popups', 'allow-downloads']);
+/** iframe Permissions Policy 只开放当前网页控件明确支持的媒体与全屏能力。 */
+const allowedIframeFeatures = new Set(['autoplay', 'encrypted-media', 'fullscreen', 'picture-in-picture']);
+
 export function clearIframes() {
   for(const key in iframes){
     iframes[key]?.remove();
@@ -22,23 +27,17 @@ export function updateIframes(pens: Pen[]) {
   }
 }
 
-function matchIframe(pen: Pen) {
-  const div = iframes[pen.iframe];
-  if (div) {
-    pen.calculative.singleton.div = div;
-    generateAroundDiv(pen);
-    return true;
-  }
-  return false;
-}
-
 export function iframe(pen: Pen) {
+  // 隐藏状态不创建可执行 iframe 文档。
+  if (pen.calculative.stateHidden) {
+    return;
+  }
   if (!pen.onDestroy) {
     pen.onDestroy = destory;
     pen.onMove = move;
     pen.onResize = move;
     pen.onRotate = move;
-    pen.onValue = move;
+    pen.onValue = value;
     pen.onMouseMove = mouseMove;
     pen.onBeforeValue = beforeValue;
     pen.onRenderPenRaw = renderPenRaw;
@@ -49,9 +48,6 @@ export function iframe(pen: Pen) {
   const worldRect = pen.calculative.worldRect;
 
   if (!pen.calculative.singleton.div) {
-    if(matchIframe(pen)){
-      return
-    }
     const div = document.createElement('div');
     div.style.position = 'absolute';
     div.style.outline = 'none';
@@ -65,17 +61,17 @@ export function iframe(pen: Pen) {
     const iframe = document.createElement('iframe');
     iframe.style.width = '100%';
     iframe.style.height = '100%';
-    iframe.scrolling = pen.scrolling || 'no';
     iframe.frameBorder = '0';
     iframe.style.border = 'none';
-    iframe.sandbox.add('allow-forms', 'allow-scripts', 'allow-popups', 'allow-downloads');
     iframe.referrerPolicy = 'no-referrer';
+    applyIframeConfiguration(pen, iframe);
     const iframeUrl = normalizeIframeUrl(pen.iframe);
-    iframe.src = iframeUrl;
     iframe.allowFullscreen = true;
-    pen.calculative.iframe = iframeUrl;
     div.appendChild(iframe);
     generateAroundDiv(pen);
+    installIframeStatus(pen, div, iframe);
+    iframe.src = iframeUrl;
+    pen.calculative.iframe = iframeUrl;
   }
 
   if (pen.calculative.patchFlags) {
@@ -85,17 +81,21 @@ export function iframe(pen: Pen) {
   return new Path2D();
 }
 
+/** 网页控件销毁时始终断开文档和事件，页面切换不得缓存可执行 iframe。 */
 function destory(pen: Pen) {
   updatePointerEvents(pen);
   if (pen.calculative.singleton && pen.calculative.singleton.div) {
-    if (!pen.calculative.canvas.store.data.locked) {
-      // 手动删除iframe
-      pen.calculative.singleton.div.remove();
-      iframes[pen.calculative.iframe] = null;
-    }else{
-      iframes[pen.calculative.iframe] = pen.calculative.singleton.div;
-      delete pen.calculative.singleton.div;
+    const element = pen.calculative.singleton.div.children[0];
+    if (element instanceof HTMLIFrameElement) {
+      element.onload = null;
+      element.onerror = null;
+      element.src = 'about:blank';
     }
+    pen.calculative.singleton.div.remove();
+    iframes[pen.calculative.iframe] = null;
+    delete pen.calculative.singleton.div;
+    pen.calculative.iframe = undefined;
+    pen.calculative.iframeStatus = undefined;
   }
 }
 
@@ -104,12 +104,78 @@ function move(pen: Pen) {
     setElemPosition(pen, pen.calculative.singleton.div);
 }
 
+/** iframe 值更新后同步位置和右栏安全配置，不重建外部文档宿主。 */
+function value(pen: Pen) {
+  move(pen);
+  generateAroundDiv(pen);
+  const element = pen.calculative.singleton?.div?.children?.[0];
+  if (element instanceof HTMLIFrameElement) {
+    applyIframeConfiguration(pen, element);
+    refreshIframeStatusText(pen, pen.calculative.singleton.div);
+  }
+}
+
+/** 把右栏沙箱、权限、滚动和交互字段应用到真实 iframe 元素。 */
+function applyIframeConfiguration(pen: Pen, element: HTMLIFrameElement) {
+  const sandboxTokens = String(pen.iframeSandbox || '')
+    .split(/\s+/)
+    .filter((token) => allowedIframeSandboxTokens.has(token));
+  element.setAttribute('sandbox', [...new Set(sandboxTokens)].join(' '));
+  element.allow = [...new Set(String(pen.iframeAllow || '')
+    .split(';')
+    .map((item) => item.trim().split(/\s+/)[0])
+    .filter((feature): feature is string => Boolean(feature) && allowedIframeFeatures.has(feature)))].join('; ');
+  element.scrolling = ['auto', 'yes', 'no'].includes(String(pen.scrolling)) ? String(pen.scrolling) : 'no';
+  const interactive = pen.interactive !== false;
+  element.style.pointerEvents = interactive ? 'auto' : 'none';
+  element.tabIndex = interactive ? 0 : -1;
+}
+
+/** iframe 加载状态层只显示受控文字，不读取或注入子页面内容。 */
+function installIframeStatus(pen: Pen, container: HTMLElement, element: HTMLIFrameElement) {
+  const status = document.createElement('div');
+  status.dataset.meta2dIframeStatus = 'true';
+  status.style.position = 'absolute';
+  status.style.inset = '0';
+  status.style.display = 'flex';
+  status.style.alignItems = 'center';
+  status.style.justifyContent = 'center';
+  status.style.padding = '12px';
+  status.style.boxSizing = 'border-box';
+  status.style.pointerEvents = 'none';
+  status.style.zIndex = '3';
+  status.style.background = String(pen.background || '#ffffff');
+  status.style.color = String(pen.textColor || pen.color || '#424b61');
+  status.style.font = '12px sans-serif';
+  status.style.textAlign = 'center';
+  container.appendChild(status);
+  setIframeStatus(pen, container, 'loading');
+  element.onload = () => setIframeStatus(pen, container, 'loaded');
+  element.onerror = () => setIframeStatus(pen, container, 'error');
+}
+
+/** iframe 状态切换同步计算态和可见层，加载成功后完整释放遮罩命中。 */
+function setIframeStatus(pen: Pen, container: HTMLElement, state: 'loading' | 'loaded' | 'error') {
+  pen.calculative.iframeStatus = state;
+  const status = container.querySelector<HTMLElement>('[data-meta2d-iframe-status="true"]');
+  if (!status) return;
+  status.style.display = state === 'loaded' ? 'none' : 'flex';
+  status.textContent = state === 'error' ? String(pen.iframeErrorText || '') : String(pen.iframeLoadingText || '');
+}
+
+/** 右栏修改状态文字时只更新当前可见状态，不重启 iframe 导航。 */
+function refreshIframeStatusText(pen: Pen, container: HTMLElement) {
+  setIframeStatus(pen, container, pen.calculative.iframeStatus || 'loading');
+}
+
 function beforeValue(pen: Pen, value: any) {
-  if (value.iframe) {
+  if (Object.prototype.hasOwnProperty.call(value, 'iframe')) {
     if (pen.calculative.singleton.div) {
       const iframeUrl = normalizeIframeUrl(value.iframe);
-      pen.calculative.singleton.div.children[0].src = iframeUrl;
+      const element = pen.calculative.singleton.div.children[0];
+      if (element instanceof HTMLIFrameElement) element.src = iframeUrl;
       pen.calculative.iframe = iframeUrl;
+      setIframeStatus(pen, pen.calculative.singleton.div, 'loading');
     }
   }
 
@@ -141,45 +207,14 @@ function beforeValue(pen: Pen, value: any) {
     }
     Object.assign(pen.operationalRect, _value.operationalRect);
     if (pen.calculative.singleton.div) {
-      let length = pen.calculative.singleton.div.children.length;
-      if (length === 1) {
-        //没有创建
-        generateAroundDiv(pen);
-      } else {
-        //有更新值
-        pen.calculative.singleton.div.children[1].style.height =
-          pen.operationalRect.y * 100 + '%';
-        pen.calculative.singleton.div.children[1].style.left =
-          pen.operationalRect.x * 100 + '%';
-        pen.calculative.singleton.div.children[1].style.width =
-          pen.operationalRect.width * 100 + '%';
-        pen.calculative.singleton.div.children[2].style.width =
-          (1 - pen.operationalRect.x - pen.operationalRect.width) * 100 + '%';
-
-        pen.calculative.singleton.div.children[3].style.height =
-          (1 - pen.operationalRect.y - pen.operationalRect.height) * 100 + '%';
-        pen.calculative.singleton.div.children[3].style.left =
-          pen.operationalRect.x * 100 + '%';
-        pen.calculative.singleton.div.children[3].style.width =
-          pen.operationalRect.width * 100 + '%';
-
-        pen.calculative.singleton.div.children[4].style.width =
-          pen.operationalRect.x * 100 + '%';
-      }
+      generateAroundDiv(pen);
     }
   }
   if (value.blur !== undefined) {
-    for (let i = 1; i < 5; i++) {
-      pen.calculative.singleton.div.children[i]&&(pen.calculative.singleton.div.children[i].style[
-          'backdrop-filter'
-        ] = `blur(${value.blur}px)`);
-    }
+    applyOperationalMaskAppearance(pen);
   }
   if (value.blurBackground !== undefined) {
-    for (let i = 1; i < 5; i++) {
-      pen.calculative.singleton.div.children[i]&&(pen.calculative.singleton.div.children[i].style.backgroundColor =
-          value.blurBackground);
-    }
+    applyOperationalMaskAppearance(pen);
   }
   return value;
 }
@@ -246,24 +281,18 @@ function initOperationalRect(operationalRect) {
   }
 }
 
-function removeAllButFirst(parent) {
-  while (parent.childNodes.length > 1) {
-      parent.removeChild(parent.lastChild);
-  }
-}
-
 function generateAroundDiv(pen: Pen) {
-  if (!initOperationalRect(pen.operationalRect)) {
-    return;
-  }
   const div = pen.calculative.singleton.div;
   if (!div) {
     return;
   }
-
-  div.childNodes.length>1 && removeAllButFirst(div);
+  div.querySelectorAll('[data-meta2d-iframe-mask]').forEach((element) => element.remove());
+  if (!initOperationalRect(pen.operationalRect)) {
+    return;
+  }
   const isLinux = navigator.userAgent.indexOf('Linux') > -1; //Kylin OS会闪屏
   const top = document.createElement('div');
+  top.dataset.meta2dIframeMask = 'top';
   top.style.position = 'absolute';
   top.style.left = pen.operationalRect.x * 100 + '%';
   top.style.top = '0px';
@@ -276,6 +305,7 @@ function generateAroundDiv(pen: Pen) {
   div.appendChild(top);
 
   const right = document.createElement('div');
+  right.dataset.meta2dIframeMask = 'right';
   right.style.position = 'absolute';
   right.style.right = '0px';
   right.style.top = '0px';
@@ -289,6 +319,7 @@ function generateAroundDiv(pen: Pen) {
   div.appendChild(right);
 
   const bottom = document.createElement('div');
+  bottom.dataset.meta2dIframeMask = 'bottom';
   bottom.style.position = 'absolute';
   bottom.style.left = pen.operationalRect.x * 100 + '%';
   bottom.style.bottom = '0px';
@@ -302,6 +333,7 @@ function generateAroundDiv(pen: Pen) {
   div.appendChild(bottom);
 
   const left = document.createElement('div');
+  left.dataset.meta2dIframeMask = 'left';
   left.style.position = 'absolute';
   left.style.left = '0px';
   left.style.top = '0px';
@@ -322,7 +354,20 @@ function generateAroundDiv(pen: Pen) {
   right.onmouseenter = mouseEnter;
   left.onmouseenter = mouseEnter;
   div.onmouseleave = mouseEnter;
+  applyOperationalMaskAppearance(pen);
   // }
+}
+
+/** 模糊和背景统一应用到四个可操作区域外遮罩，不影响加载状态层。 */
+function applyOperationalMaskAppearance(pen: Pen) {
+  const div = pen.calculative.singleton?.div;
+  if (!div) return;
+  const supportsBackdrop = navigator.userAgent.indexOf('Linux') < 0;
+  div.querySelectorAll<HTMLElement>('[data-meta2d-iframe-mask]').forEach((element) => {
+    element.style.backdropFilter = supportsBackdrop && pen.blur ? `blur(${pen.blur}px)` : '';
+    element.style.backgroundColor = String(pen.blurBackground || '');
+    element.style.zIndex = '1';
+  });
 }
 
 function updatePointerEvents(pen: Pen) {

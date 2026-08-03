@@ -2,6 +2,63 @@ import { getFont } from '@meta2d/core';
 import { getPieRadius, getPieSeries, getSeriesColor } from './chartData';
 import { leChartPen, ReplaceMode } from './common';
 
+/** 把十六进制扇区颜色压暗为挤出侧面颜色，其他 CSS 色值保持原样。 */
+function darkenPieColor(color: string): string {
+  const matched = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color);
+  if (!matched) {
+    return color;
+  }
+  const red = Math.round(parseInt(matched[1], 16) * 0.68).toString(16).padStart(2, '0');
+  const green = Math.round(parseInt(matched[2], 16) * 0.68).toString(16).padStart(2, '0');
+  const blue = Math.round(parseInt(matched[3], 16) * 0.68).toString(16).padStart(2, '0');
+  return `#${red}${green}${blue}`;
+}
+
+/** 绘制当前扇区位于下半圆的外侧挤出面，顶部扇面随后覆盖接缝。 */
+function drawPieDepth(
+  ctx: CanvasRenderingContext2D,
+  color: string,
+  centerX: number,
+  centerY: number,
+  radius: number,
+  beforeAngle: number,
+  afterAngle: number,
+  depth: number
+) {
+  const visibleFrom = Math.max(beforeAngle, Math.PI / 2);
+  const visibleTo = Math.min(afterAngle, Math.PI * 1.5);
+  if (depth <= 0 || visibleFrom >= visibleTo) {
+    return;
+  }
+  ctx.beginPath();
+  ctx.fillStyle = darkenPieColor(color);
+  ctx.moveTo(
+    centerX + radius * Math.sin(visibleFrom),
+    centerY - radius * Math.cos(visibleFrom)
+  );
+  ctx.arc(
+    centerX,
+    centerY,
+    radius,
+    -Math.PI / 2 + visibleFrom,
+    -Math.PI / 2 + visibleTo
+  );
+  ctx.lineTo(
+    centerX + radius * Math.sin(visibleTo),
+    centerY - radius * Math.cos(visibleTo) + depth
+  );
+  ctx.arc(
+    centerX,
+    centerY + depth,
+    radius,
+    -Math.PI / 2 + visibleTo,
+    -Math.PI / 2 + visibleFrom,
+    true
+  );
+  ctx.closePath();
+  ctx.fill();
+}
+
 export function pieChart(ctx: CanvasRenderingContext2D, pen: leChartPen) {
   if (!pen.onBeforeValue) {
     pen.onBeforeValue = beforeValue;
@@ -22,12 +79,13 @@ export function pieChart(ctx: CanvasRenderingContext2D, pen: leChartPen) {
   for (let ser = 0; ser < seriesArray.length; ser++) {
     const series = seriesArray[ser];
     const source = isEcharts ? sourceSeries[ser] : undefined;
+    const depth = Math.max(0, Math.min(Number(pen.chartsDepth) || 0, h / 3)) * scale;
     let r = w / 2;
-    if (h < w) {
-      r = h / 2;
+    if (h - depth < w) {
+      r = (h - depth) / 2;
     }
     const centerX = x + w / 2;
-    const centerY = y + h / 2;
+    const centerY = y + (h - depth) / 2;
     const sum = series.reduce((prev, curr) => prev + curr.value, 0);
     const [fromRadius, toRadius] = getPieRadius(pen, ser, source);
     const fromR = (r * parseFloat(fromRadius)) / 100;
@@ -48,6 +106,17 @@ export function pieChart(ctx: CanvasRenderingContext2D, pen: leChartPen) {
     const showLabelLine = isEcharts
       ? labelLine.show !== false
       : pen.tickLabel?.labelLine?.show ?? true;
+
+    /** 侧面按扇区顺序先绘制，顶面会自然遮住上缘并保留真实深度。 */
+    if (depth > 0) {
+      let depthStartAngle = 0;
+      for (let index = 0; index < series.length; index++) {
+        const item = series[index];
+        const depthEndAngle = depthStartAngle + (Math.PI * 2 * item.value) / sum;
+        drawPieDepth(ctx, getSeriesColor(pen, colorOffset + index), centerX, centerY, toR, depthStartAngle, depthEndAngle, depth);
+        depthStartAngle = depthEndAngle;
+      }
+    }
 
     ctx.lineWidth = (isEcharts ? source?.itemStyle?.borderWidth || 2 : 2) * scale;
     ctx.strokeStyle = isEcharts ? source?.itemStyle?.borderColor || '#fff' : '#fff';

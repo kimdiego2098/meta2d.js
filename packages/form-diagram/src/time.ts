@@ -1,5 +1,6 @@
 import { makeSafeFn } from '@meta2d/core';
 
+/** 绘制时间控件并确保刷新计时器只存在于运行时计算状态。 */
 export function time(pen: any, ctx?: CanvasRenderingContext2D): Path2D {
   const path = !ctx ? new Path2D() : ctx;
   const { x, y, width, height } = pen.calculative.worldRect;
@@ -8,12 +9,12 @@ export function time(pen: any, ctx?: CanvasRenderingContext2D): Path2D {
   if (!pen.onAdd) {
     pen.onAdd = onAdd;
     pen.onDestroy = onDestroy;
-    if (pen.interval) {
+    if (pen.calculative.interval) {
       pen.onDestroy(pen);
       pen.onAdd(pen);
     }
   }
-  if (!pen.interval) {
+  if (!pen.calculative.interval) {
     pen.onAdd(pen);
   }
 
@@ -21,6 +22,7 @@ export function time(pen: any, ctx?: CanvasRenderingContext2D): Path2D {
   return;
 }
 
+/** 按图元格式配置生成当前时间文本。 */
 function formatTime(pen: any) {
   //更多 https://blog.csdn.net/Endeavorseven/article/details/101310628
   const weeks = ['天', '一', '二', '三', '四', '五', '六'];
@@ -55,8 +57,9 @@ function formatTime(pen: any) {
   return time;
 }
 
+/** 启动时间控件刷新，并避免把宿主计时器句柄写入持久化图元。 */
 function onAdd(pen: any) {
-  pen.interval = setInterval(() => {
+  pen.calculative.interval = setInterval(() => {
     const text = formatTime(pen);
     pen.calculative.canvas.parent.setValue(
       { id: pen.id, text },
@@ -66,9 +69,10 @@ function onAdd(pen: any) {
   }, pen.timeout || 1000);
 }
 
+/** 销毁时间控件时释放运行时计时器。 */
 function onDestroy(pen: any) {
-  if (pen.interval) {
-    clearInterval(pen.interval);
-    pen.interval = undefined;
+  if (pen.calculative?.interval) {
+    clearInterval(pen.calculative.interval);
+    pen.calculative.interval = undefined;
   }
 }

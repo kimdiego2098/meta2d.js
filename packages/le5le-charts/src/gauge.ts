@@ -10,6 +10,61 @@ const defaultAxisLine: GaugeAxisLine[] = [
   [1, '#f56c6c'],
 ];
 
+/** 时钟格式化器按时区缓存，秒级刷新不重复编译 Intl 规则。 */
+const clockFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** 当前版本时钟只接受系统时间或绑定值两种模式。 */
+function clockUsesSystemTime(pen: leChartPen): boolean {
+  return (pen.scadaClockMode || 'system') === 'system' && !pen.scadaClockPaused;
+}
+
+/** 指定时区的系统时间被拆成稳定数值，非法时区由 UTC 规则兜底为明确失败之外的安全显示。 */
+function readClockParts(pen: leChartPen, date = new Date()): { hour: number; minute: number; second: number } {
+  const timezone = `${pen.scadaClockTimezone || 'Asia/Shanghai'}`;
+  let formatter = clockFormatters.get(timezone);
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    } catch {
+      /** 非法时区不能中断 Canvas 绘制，运行态固定显示 UTC 并由文档校验报告原配置。 */
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'UTC',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    }
+    clockFormatters.set(timezone, formatter);
+  }
+  const parts = Object.fromEntries(formatter.formatToParts(date).map((item) => [item.type, item.value]));
+  return {
+    hour: finiteNumber(Number(parts.hour), 0),
+    minute: finiteNumber(Number(parts.minute), 0),
+    second: finiteNumber(Number(parts.second), 0),
+  };
+}
+
+/** 系统时钟每次更新只提交三个公开指针字段，不把 Date、格式化器或计时器写入文档。 */
+function updateSystemClock(pen: leChartPen): void {
+  const time = readClockParts(pen);
+  pen.calculative.canvas.parent.setValue(
+    {
+      id: pen.id,
+      hourvalue: time.hour + time.minute / 60,
+      minutevalue: time.minute + time.second / 60,
+      secondvalue: time.second,
+    },
+    { render: true, doEvent: false }
+  );
+}
+
 function normalizeAxisLine(value: any): GaugeAxisLine[] {
   if (Array.isArray(value) && Array.isArray(value[0])) {
     const lines = value
@@ -31,11 +86,9 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
     pen.onAdd = onAdd;
     pen.onDestroy = onDestroy;
     pen.onClick = onclick;
-    if (pen.clockInterval) {
-      pen.onDestroy(pen);
-      pen.onAdd(pen);
-    }
   }
+  if (pen.isClock && clockUsesSystemTime(pen) && !pen.calculative.stateHidden && !pen.calculative.interval) pen.onAdd(pen);
+  if (pen.isClock && (!clockUsesSystemTime(pen) || pen.calculative.stateHidden) && pen.calculative.interval) pen.onDestroy(pen);
   const x = pen.calculative.worldRect.x;
   const y = pen.calculative.worldRect.y;
   const w = pen.calculative.worldRect.width;
@@ -77,7 +130,14 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
   pen.value = finiteNumber(pen.value, pen.min);
   pen.value = Math.min(pen.max, Math.max(pen.min, pen.value));
   pen.splitNumber = Math.max(1, finiteNumber(pen.splitNumber, basicConfigure.splitNumber));
-  const axisLine = normalizeAxisLine(pen.axisLine);
+  /** 原生图表工作区的颜色方案必须直接替换仪表分段颜色，不能只写入文档而不参与绘制。 */
+  const chartPalette = Array.isArray(pen.chartsColor)
+    ? pen.chartsColor.filter((color): color is string => typeof color === 'string' && color.length > 0)
+    : [];
+  const normalizedAxisLine = normalizeAxisLine(pen.axisLine);
+  const axisLine = chartPalette.length
+    ? normalizedAxisLine.map((item, index) => [item[0], chartPalette[index % chartPalette.length]] as GaugeAxisLine)
+    : normalizedAxisLine;
   pen.axisLine = axisLine as any;
   let r = w > h ? ((h / 2) * 9) / 10 : ((w / 2) * 9) / 10;
   let centerX = x + w / 2;
@@ -234,18 +294,9 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
   }
   if (pen.isClock) {
     for (let i = 0; i < pointNum; i++) {
-      let currentAngle =
-        ((pen.startAngle -
-          ((pen[valueArray[i]] - pen.min) / (pen.max - pen.min)) * gap) /
-          180) *
-        Math.PI;
-      if (i > 0) {
-        currentAngle =
-          ((pen.startAngle -
-            ((pen[valueArray[i]] - pen.min) / (pen.max * 5 - pen.min)) * gap) /
-            180) *
-          Math.PI;
-      }
+      const clockRange = i === 0 ? 12 : 60;
+      const clockValue = i === 0 ? finiteNumber(pen[valueArray[i]], 0) % 12 : finiteNumber(pen[valueArray[i]], 0);
+      const currentAngle = ((pen.startAngle - (clockValue / clockRange) * gap) / 180) * Math.PI;
       let pointerR = (4 / 5) * r;
       if (valueArray[i] === 'hourvalue') {
         pointerR = (3 / 5) * r;
@@ -317,12 +368,14 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
   ctx.font = getFont(titleOption);
   ctx.fillStyle = pen.titleLabel?.color || pointColor;
   if (pen.isClock) {
+    const rawHour = Math.floor(finiteNumber(pen.hourvalue, 0));
+    const displayHour = pen.scadaClockHourFormat === 24 ? rawHour : rawHour % 12 || 12;
     ctx.fillText(
-      ('0' + parseInt(pen.hourvalue)).slice(-2) +
+      ('0' + displayHour).slice(-2) +
         ':' +
-        ('0' + parseInt(pen.minutevalue)).slice(-2) +
+        ('0' + Math.floor(finiteNumber(pen.minutevalue, 0))).slice(-2) +
         ':' +
-        ('0' + parseInt(pen.secondvalue)).slice(-2),
+        ('0' + Math.floor(finiteNumber(pen.secondvalue, 0))).slice(-2),
       centerX,
       centerY + r / 2
     );
@@ -344,24 +397,10 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: leChartPen): void {
 
 function onAdd(pen: leChartPen) {
   if (pen.isClock) {
-    pen.clockInterval = setInterval(() => {
-      let date = new Date();
-      let second = date.getSeconds();
-      let minute = date.getMinutes() + second / 60;
-      let hour = (date.getHours() % 12) + minute / 60;
-      pen.calculative.canvas.parent.setValue(
-        {
-          id: pen.id,
-          hourvalue: hour,
-          minutevalue: minute,
-          secondvalue: second,
-        },
-        {
-          render: true,
-          doEvent: false,
-        }
-      );
-    }, 1000);
+    if (!clockUsesSystemTime(pen) || pen.calculative.interval) return;
+    /** 先登记计时器再提交首次数值，setValue 触发的同步重绘不会重复进入 onAdd。 */
+    pen.calculative.interval = setInterval(() => updateSystemClock(pen), 1000);
+    updateSystemClock(pen);
   } else {
     const min = finiteNumber(pen.min, 0);
     const tem = finiteNumber(pen.value, min);
@@ -373,16 +412,20 @@ function onAdd(pen: leChartPen) {
       },
     ];
     pen.calculative.canvas.parent.startAnimate(pen.id);
-    setTimeout(() => {
+    pen.calculative.settleTimeout = setTimeout(() => {
       pen.value = tem;
     }, 1000);
   }
 }
 
 function onDestroy(pen: any) {
-  if (pen.clockInterval) {
-    clearInterval(pen.clockInterval);
-    pen.clockInterval = undefined;
+  if (pen.calculative?.interval) {
+    clearInterval(pen.calculative.interval);
+    pen.calculative.interval = undefined;
+  }
+  if (pen.calculative?.settleTimeout) {
+    clearTimeout(pen.calculative.settleTimeout);
+    pen.calculative.settleTimeout = undefined;
   }
 }
 

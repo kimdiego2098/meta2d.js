@@ -10,14 +10,24 @@ export function le5leSwitch(ctx: CanvasRenderingContext2D, pen: formPen) {
   let y = pen.calculative.worldRect.y;
   let w = pen.calculative.worldRect.width;
   let h = pen.calculative.worldRect.height;
-  if (w < h * 1.5) {
-    w = 1.5 * h;
-  }
+  // 纵向模式在原边界内居中绘制胶囊轨道，方向切换不改变图元尺寸。
+  const vertical = pen.direction === 'vertical';
   ctx.beginPath();
-  ctx.arc(x + h / 2, y + h / 2, h / 2, Math.PI / 2, (Math.PI * 3) / 2);
-  ctx.lineTo(x + w - h / 2, y);
-  ctx.arc(x + w - h / 2, y + h / 2, h / 2, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(x + h / 2, y + h);
+  if (vertical) {
+    w = Math.min(w, h / 1.5);
+    x += (pen.calculative.worldRect.width - w) / 2;
+    ctx.arc(x + w / 2, y + w / 2, w / 2, Math.PI, 0);
+    ctx.lineTo(x + w, y + h - w / 2);
+    ctx.arc(x + w / 2, y + h - w / 2, w / 2, 0, Math.PI);
+    ctx.lineTo(x, y + w / 2);
+  } else {
+    h = Math.min(h, w / 1.5);
+    y += (pen.calculative.worldRect.height - h) / 2;
+    ctx.arc(x + h / 2, y + h / 2, h / 2, Math.PI / 2, (Math.PI * 3) / 2);
+    ctx.lineTo(x + w - h / 2, y);
+    ctx.arc(x + w - h / 2, y + h / 2, h / 2, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(x + h / 2, y + h);
+  }
   if (pen.checked) {
     ctx.fillStyle = pen.onColor;
     if (pen.disabled || pen.disable) {
@@ -31,14 +41,11 @@ export function le5leSwitch(ctx: CanvasRenderingContext2D, pen: formPen) {
     ctx.closePath();
     ctx.beginPath();
     ctx.fillStyle = '#ffffff';
-    ctx.moveTo(x + h * 2, y + h / 2);
-    ctx.arc(
-      x + w - h / 2,
-      y + h / 2,
-      h / 2 > 2 ? h / 2 - 2 : 1,
-      0,
-      Math.PI * 2
-    );
+    const radius = (vertical ? w : h) / 2;
+    const centerX = vertical ? x + w / 2 : x + w - h / 2;
+    const centerY = vertical ? y + h - w / 2 : y + h / 2;
+    ctx.moveTo(centerX + radius, centerY);
+    ctx.arc(centerX, centerY, radius > 2 ? radius - 2 : 1, 0, Math.PI * 2);
 
     ctx.fill();
   } else {
@@ -54,8 +61,11 @@ export function le5leSwitch(ctx: CanvasRenderingContext2D, pen: formPen) {
     ctx.closePath();
     ctx.beginPath();
     ctx.fillStyle = '#ffffff';
-    ctx.moveTo(x + h, y + h / 2);
-    ctx.arc(x + h / 2, y + h / 2, h / 2 > 2 ? h / 2 - 2 : 1, 0, Math.PI * 2);
+    const radius = (vertical ? w : h) / 2;
+    const centerX = vertical ? x + w / 2 : x + h / 2;
+    const centerY = vertical ? y + w / 2 : y + h / 2;
+    ctx.moveTo(centerX + radius, centerY);
+    ctx.arc(centerX, centerY, radius > 2 ? radius - 2 : 1, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.closePath();

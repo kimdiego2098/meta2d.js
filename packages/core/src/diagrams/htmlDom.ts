@@ -12,6 +12,10 @@ interface HtmlPen extends Pen {
 
 export function htmlDom(pen: HtmlPen) {
   const path = new Path2D();
+  // 隐藏状态不创建 HTML 或嵌套文档节点。
+  if (pen.calculative.stateHidden) {
+    return path;
+  }
   const worldRect = pen.calculative.worldRect;
 
   if (!pen.calculative.singleton) {

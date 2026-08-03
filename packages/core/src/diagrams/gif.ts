@@ -5,6 +5,10 @@ export const gifsList: {
 } = {};
 
 export function gif(pen: Pen): Path2D {
+  // 隐藏状态不创建或加载动图资源。
+  if (pen.calculative.stateHidden) {
+    return new Path2D();
+  }
   if (!pen.onDestroy) {
     pen.onDestroy = destory;
     pen.onMove = move;

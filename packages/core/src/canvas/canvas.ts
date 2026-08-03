@@ -4226,7 +4226,9 @@ export class Canvas {
     const pens = [];
     if(now && (now.type === EditType.Update)){
       now.pens.forEach((pen) => {
-        pens.push(this.store.pens[pen.id]);
+        // 解组重做后组合根已不存在，历史选区只能恢复当前仍在画布中的图元。
+        const historyPen = this.store.pens[pen.id];
+        historyPen && pens.push(historyPen);
       });
       this.active(pens);
       return;
@@ -4234,7 +4236,9 @@ export class Canvas {
     let before = this.store.histories[this.store.historyIndex];
     if (before && (before.type === EditType.Add || before.type === EditType.Delete)) {
       before.pens.forEach((pen) => {
-        pens.push(this.store.pens[pen.id]);
+        // 删除或新增历史也可能指向当前阶段尚未恢复的图元，不能把空项交给选区计算。
+        const historyPen = this.store.pens[pen.id];
+        historyPen && pens.push(historyPen);
       });
       this.active(pens);
     }
@@ -4328,11 +4332,16 @@ export class Canvas {
         });
         break;
       case EditType.Delete:
-        action.pens.reverse().forEach((aPen) => {
-          const pen = deepClone(aPen, true);
+        // 先登记完整恢复集合，状态组合子项即使排在父根之前也能安全重建 parentId。
+        const restoredPens = [...action.pens].reverse().map((aPen) => {
+          const pen: Pen = deepClone(aPen, true);
           if (!pen.calculative) {
             pen.calculative = {};
           }
+          this.store.pens[pen.id] = pen;
+          return pen;
+        });
+        restoredPens.forEach((pen) => {
           this.store.data.pens.splice(
             pen.calculative?.layer !== -1
               ? pen.calculative?.layer
@@ -4343,13 +4352,13 @@ export class Canvas {
           if(pen.path){
             !this.store.data.paths[pen.pathId]&&(this.store.data.paths[pen.pathId] = pen.path);
           }
-          // 先放进去，pens 可能是子节点在前，而父节点在后
-          this.store.pens[pen.id] = pen;
           if (pen.parentId) {
-            !this.store.pens[pen.parentId].children &&
-              (this.store.pens[pen.parentId].children = []);
-            if (!this.store.pens[pen.parentId].children.includes(pen.id)) {
-              this.store.pens[pen.parentId].children.push(pen.id);
+            const parent = this.store.pens[pen.parentId];
+            if (parent) {
+              !parent.children && (parent.children = []);
+              if (!parent.children.includes(pen.id)) {
+                parent.children.push(pen.id);
+              }
             }
           }
           if (pen.type && pen.lastConnected) {
@@ -4359,8 +4368,7 @@ export class Canvas {
           }
           pen.calculative.canvas = this;
         });
-        action.pens.reverse().forEach((aPen) => {
-          const pen = this.store.pens[aPen.id];
+        restoredPens.forEach((pen) => {
           const rect = this.getPenRect(pen, action.origin, action.scale);
           this.setPenRect(pen, rect, false);
           pen.calculative.image = undefined;
@@ -7466,6 +7474,9 @@ export class Canvas {
       }
     }
     let copyPens: Pen[] = this.getAllByPens(precCopyPens);
+    if (!copyPens.length) {
+      return false;
+    }
     //根据pens顺序复制
     copyPens.forEach((activePen: any) => {
       activePen.copyIndex = this.store.data.pens.findIndex(
@@ -7495,6 +7506,9 @@ export class Canvas {
       offset: 10,
       mousePos: deepClone(this.mousePos),
     };
+    // 浏览器可能只允许写入系统剪贴板而拒绝读取，会话副本必须始终保留为确定性的粘贴来源。
+    const clipboardText = JSON.stringify(clipboard);
+    localStorage.setItem(this.clipboardName, clipboardText);
 
     if (
       navigator.clipboard &&
@@ -7502,22 +7516,27 @@ export class Canvas {
       !navigator.userAgent.includes('Firefox')
     ) {
       try {
-        await navigator.clipboard.writeText(JSON.stringify(clipboard));
+        await navigator.clipboard.writeText(clipboardText);
       } catch {
-        localStorage.setItem(this.clipboardName, JSON.stringify(clipboard));
+        // 系统剪贴板不可写不影响已经持久化的同会话复制结果。
       }
-    } else {
-      localStorage.setItem(this.clipboardName, JSON.stringify(clipboard));
     }
 
     emit && this.store.emitter.emit('copy', clipboard.pens);
+    return true;
   }
 
-  cut(pens?: Pen[]) {
-    this.copy(pens, false);
-    this.delete(pens);
+  async cut(pens?: Pen[]) {
+    // 剪切先确认结构闭包已经成功写入会话剪贴板，失败时绝不删除源图元。
+    if (!(await this.copy(pens, false))) {
+      return false;
+    }
+    if (!(await this.delete(pens))) {
+      return false;
+    }
 
     this.store.emitter.emit('cut', pens);
+    return true;
   }
 
   async paste() {
@@ -7542,20 +7561,20 @@ export class Canvas {
         clipboard = JSON.parse(clipboardText);
       } catch (e) {
         console.warn('剪切板数据不是json', e.message);
-        return;
+        return [];
       }
       if (!clipboard || !clipboard.meta2d) {
-        return;
+        return [];
       }
     } else {
-      return;
+      return [];
     }
 
     if (
       this.beforeAddPens &&
       (await this.beforeAddPens(clipboard.pens)) != true
     ) {
-      return;
+      return [];
     }
 
     let offset: any;
@@ -7611,6 +7630,7 @@ export class Canvas {
     this.render();
     this.store.emitter.emit('add', this.store.clipboard.pens);
     this.store.emitter.emit('paste', this.store.clipboard.pens);
+    return rootPens;
   }
 
   /**
@@ -7798,17 +7818,26 @@ export class Canvas {
 
   async delete(pens = this.store.active, canDelLocked = false, history = true) {
     if (!pens || !pens.length) {
-      return;
+      return false;
     }
     if (this.beforeRemovePens && (await this.beforeRemovePens(pens)) != true) {
-      return;
+      return false;
     }
     if (!canDelLocked) {
       pens = pens.filter((pen) => !pen.locked);
     }
     if (!pens || !pens.length) {
-      return;
+      return false;
     }
+    // 子图元删除会原地修改父级 children，父级快照必须与删除记录组成同一历史事务。
+    const parentPens = Array.from(
+      new Map(
+        pens
+          .filter((pen) => pen.parentId && this.store.pens[pen.parentId])
+          .map((pen) => [pen.parentId, this.store.pens[pen.parentId]]),
+      ).values(),
+    );
+    const initParentPens = deepClone(parentPens, true);
     const deletePens: Pen[] = [];
     this._del(pens, deletePens, canDelLocked);
     this.initImageCanvas(deletePens);
@@ -7818,22 +7847,36 @@ export class Canvas {
     this.render();
     // TODO: 连线的删除 ，连接的 node 的 connectLines 会变化（删除 node ，line 的 anchors 类似），未记历史记录
     if (history) {
-      if(deletePens.length === 0)return;
-      this.pushHistory({ type: EditType.Delete, pens: deletePens });
+      if(deletePens.length === 0)return false;
+      const step = parentPens.length ? 2 : 1;
+      if (parentPens.length) {
+        this.pushHistory({ type: EditType.Update, initPens: initParentPens, pens: deepClone(parentPens, true), step });
+      }
+      this.pushHistory({ type: EditType.Delete, pens: deletePens, step });
     }
     this.store.emitter.emit('delete', pens);
+    return true;
   }
 
   deleteSync(pens = this.store.active, canDelLocked = false, history = true) {
     if (!pens || !pens.length) {
-      return;
+      return false;
     }
     if (!canDelLocked) {
       pens = pens.filter((pen) => !pen.locked);
     }
     if (!pens || !pens.length) {
-      return;
+      return false;
     }
+    // 同步删除与异步删除保持相同父子历史，模板替换等事务不能留下悬空 children。
+    const parentPens = Array.from(
+      new Map(
+        pens
+          .filter((pen) => pen.parentId && this.store.pens[pen.parentId])
+          .map((pen) => [pen.parentId, this.store.pens[pen.parentId]]),
+      ).values(),
+    );
+    const initParentPens = deepClone(parentPens, true);
     const deletePens: Pen[] = [];
     this._del(pens, deletePens, canDelLocked);
     this.initImageCanvas(deletePens);
@@ -7843,10 +7886,15 @@ export class Canvas {
     this.render();
     // TODO: 连线的删除 ，连接的 node 的 connectLines 会变化（删除 node ，line 的 anchors 类似），未记历史记录
     if (history) {
-      if(deletePens.length === 0)return;
-      this.pushHistory({ type: EditType.Delete, pens: deletePens });
+      if(deletePens.length === 0)return false;
+      const step = parentPens.length ? 2 : 1;
+      if (parentPens.length) {
+        this.pushHistory({ type: EditType.Update, initPens: initParentPens, pens: deepClone(parentPens, true), step });
+      }
+      this.pushHistory({ type: EditType.Delete, pens: deletePens, step });
     }
     this.store.emitter.emit('delete', pens);
+    return true;
   }
 
   private _del(pens: Pen[], delPens?: Pen[], canDelLocked?: boolean) {
@@ -8773,6 +8821,23 @@ export class Canvas {
         calcWorldAnchors(pen);
       }
     }
+    if (Object.prototype.hasOwnProperty.call(data, 'showChild')) {
+      this.syncStateChildRuntime(pen);
+    }
+    // 普通隐藏与状态组隐藏使用相同资源释放语义，外部 DOM、媒体和图表不得留在后台运行。
+    if (Object.prototype.hasOwnProperty.call(data, 'visible') && data.visible === false) {
+      const ownsExternalRuntime = Boolean(
+        pen.externElement ||
+        pen.isDom ||
+        pen.calculative.media ||
+        pen.calculative.singleton?.div ||
+        ['gif', 'video', 'iframe', 'htmlDom', 'echarts'].includes(pen.name)
+      );
+      if (ownsExternalRuntime) {
+        pen.calculative.media?.pause?.();
+        pen.onDestroy?.(pen);
+      }
+    }
     this.setCalculativeByScale(pen); // 该方法计算量并不大，所以每次修改都计算一次
     if (isChangedName) {
       pen.onDestroy?.(pen);
@@ -8811,6 +8876,8 @@ export class Canvas {
       pen.calculative.rotate = oldRotate;
       // TODO: rotatePen 会执行 updatePenRect ，上面已经执行 updatePenRect
       this.rotatePen(pen, currentRotate - oldRotate, pen.calculative.worldRect);
+      // 编程式旋转完成后按新的世界锚点重算连线，避免生命线等 line renderer 的端点停留在旋转前位置。
+      this.updateLines(pen, true);
     }
     if (data.image || data.backgroundImage || data.strokeImage) {
       pen.calculative.image = undefined;
@@ -8872,6 +8939,41 @@ export class Canvas {
       pen.calculative.singleton?.div &&
       setElemPosition(pen, pen.calculative.singleton.div);
     }
+  }
+
+  /** 状态组合切换后同步每个分支的可见性，并释放隐藏分支持有的 DOM 与媒体资源。 */
+  syncStateChildRuntime(root: Pen): void {
+    const activeChildId = root.showChild === undefined ? undefined : root.children?.[root.showChild];
+    root.children?.forEach((childId) => {
+      const child = this.store.pens[childId];
+      if (child) {
+        this.syncStateRuntimeBranch(child, activeChildId === undefined || child.id === activeChildId);
+      }
+    });
+  }
+
+  /** 递归处理嵌套状态分支，隐藏资源先暂停再执行图元自己的销毁钩子。 */
+  private syncStateRuntimeBranch(pen: Pen, branchVisible: boolean): void {
+    pen.calculative.stateHidden = !branchVisible;
+    calcInView(pen, false);
+    const ownsExternalRuntime = Boolean(
+      pen.externElement ||
+      pen.isDom ||
+      pen.calculative.media ||
+      pen.calculative.singleton?.div ||
+      ['gif', 'video', 'iframe', 'htmlDom'].includes(pen.name)
+    );
+    if (!branchVisible && ownsExternalRuntime) {
+      pen.calculative.media?.pause?.();
+      pen.onDestroy?.(pen);
+    }
+    const activeChildId = pen.showChild === undefined ? undefined : pen.children?.[pen.showChild];
+    pen.children?.forEach((childId) => {
+      const child = this.store.pens[childId];
+      if (child) {
+        this.syncStateRuntimeBranch(child, branchVisible && (activeChildId === undefined || child.id === activeChildId));
+      }
+    });
   }
 
   /**

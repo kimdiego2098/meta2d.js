@@ -9,15 +9,200 @@ const defaultTableData = [
   ['设备 B', '--', '待机'],
 ];
 
+/** 结构化列定义在绘制前同步表头、列宽和对齐，二维 data 只保存单元格。 */
+function applyStructuredColumns(pen: formPen, rows: any[][]) {
+  if (!Array.isArray(pen.columns) || !pen.columns.length) {
+    return rows;
+  }
+  const columns = pen.columns.slice(0, 64).map((column, index) => ({
+    id: String(column?.id || `column-${index + 1}`),
+    title: String(column?.title || '').slice(0, 128),
+    width: Math.min(1000, Math.max(40, Math.round(Number(column?.width) || Number(pen.colWidth) || 120))),
+    align: ['left', 'center', 'right'].includes(String(column?.align)) ? column.align : 'left' as const,
+  }));
+  const columnCount = columns.length;
+  const normalizedRows = rows.map((row) =>
+    Array.from({ length: columnCount }, (_item, index) => (row[index] == null ? '' : row[index]))
+  );
+  if (pen.hasHeader !== false) {
+    if (!normalizedRows.length) {
+      normalizedRows.push(columns.map((column) => column.title));
+    } else {
+      normalizedRows[0] = columns.map((column) => column.title);
+    }
+  }
+  const nonColumnStyles = (pen.styles || []).filter((style) => style.col === undefined || style.row !== undefined);
+  pen.styles = [
+    ...nonColumnStyles,
+    ...columns.map((column, index) => ({ col: index, width: column.width, textAlign: column.align })),
+  ];
+  return normalizedRows;
+}
+
 function ensureTableData(pen: formPen) {
+  // 未显式配置表头时使用默认数据首行，分页、裁切和绘制由此共享同一语义。
+  if (pen.hasHeader === undefined) {
+    pen.hasHeader = true;
+  }
   const source = Array.isArray(pen.data) && pen.data.length ? pen.data : defaultTableData;
-  const rows = source.map((row: any) => (Array.isArray(row) ? row : [row]));
+  const rows = applyStructuredColumns(pen, source.map((row: any) => (Array.isArray(row) ? row : [row])));
   const colCount = Math.max(1, ...rows.map((row: any[]) => row.length));
   pen.data = rows.map((row: any[]) =>
     Array.from({ length: colCount }, (_item, index) => (row[index] == null ? '' : row[index]))
   );
   pen.rowHeight ||= 40;
   pen.colWidth ||= 150;
+}
+
+/** 分页表按页码计算稳定滚动偏移，表头固定且页码不会越过当前数据范围。 */
+function syncPaginationOffset(pen: formPen) {
+  const paginationPen = pen as formPen & { pagination?: boolean; page?: number };
+  if (!paginationPen.pagination || !paginationPen.maxNum) {
+    return;
+  }
+  const headerRows = paginationPen.hasHeader === false ? 0 : 1;
+  const bodyPageSize = Math.max(1, paginationPen.maxNum - headerRows);
+  const bodyRowCount = Math.max(0, paginationPen.data.length - headerRows);
+  const pageCount = Math.max(1, Math.ceil(bodyRowCount / bodyPageSize));
+  const page = Math.max(1, Math.min(pageCount, Math.round(Number(paginationPen.page) || 1)));
+  paginationPen.page = page;
+  paginationPen.offsetY = Math.min(
+    Number(paginationPen.calculative.maxOffsetY || 0),
+    (page - 1) * bodyPageSize * Number(paginationPen.rowHeight || 40)
+  );
+}
+
+/** 分页脚高度使用画布缩放后的固定像素，避免页码变化挤压可见数据行。 */
+function paginationFooterHeight(pen: formPen) {
+  return (pen.pagination ? 32 : 0) * Number(pen.calculative.canvas.store.data.scale || 1);
+}
+
+/** 计算分页按钮和页码的稳定命中区域，绘制与交互必须共享同一几何。 */
+function paginationLayout(pen: formPen) {
+  const { x, y, width, height } = pen.calculative.worldRect;
+  const scale = Number(pen.calculative.canvas.store.data.scale || 1);
+  const footerHeight = Math.min(paginationFooterHeight(pen), height);
+  const buttonSize = Math.min(22 * scale, Math.max(16, footerHeight - 8 * scale));
+  const gap = 6 * scale;
+  const centerX = x + width / 2;
+  const buttonY = y + height - footerHeight + (footerHeight - buttonSize) / 2;
+  const pageLabelWidth = 52 * scale;
+  return {
+    footerHeight,
+    bodyBottom: y + height - footerHeight,
+    previous: { x: centerX - pageLabelWidth / 2 - gap - buttonSize, y: buttonY, width: buttonSize, height: buttonSize },
+    next: { x: centerX + pageLabelWidth / 2 + gap, y: buttonY, width: buttonSize, height: buttonSize },
+    label: { x: centerX - pageLabelWidth / 2, y: buttonY, width: pageLabelWidth, height: buttonSize },
+  };
+}
+
+/** 返回分页表当前页、总页数和每页正文行数，所有入口使用相同的表头语义。 */
+function paginationState(pen: formPen) {
+  const headerRows = pen.hasHeader === false ? 0 : 1;
+  const pageSize = Math.max(1, Number(pen.maxNum || 1) - headerRows);
+  const bodyRows = Math.max(0, Number(pen.data?.length || 0) - headerRows);
+  const pageCount = Math.max(1, Math.ceil(bodyRows / pageSize));
+  const page = Math.max(1, Math.min(pageCount, Math.round(Number(pen.page) || 1)));
+  return { page, pageCount, pageSize };
+}
+
+/** 操作表按钮经过有界规范化后才参与绘制和命中，空编号不会形成运行入口。 */
+type ActionTableButton = { label: string; value: string; disabled: boolean };
+
+/** 从图元读取最多八个有效按钮，并按稳定编号去重。 */
+function actionTableButtonsForPen(pen: formPen): ActionTableButton[] {
+  if (!Array.isArray(pen.actionButtons)) return [];
+  const seen = new Set<string>();
+  const buttons: ActionTableButton[] = [];
+  for (const source of pen.actionButtons.slice(0, 8)) {
+    const value = String(source?.value || '').trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    buttons.push({ label: String(source?.label || value).slice(0, 64), value, disabled: source?.disabled === true });
+  }
+  return buttons;
+}
+
+/** 操作列在单元格内等分按钮区域，绘制和命中共用同一组矩形。 */
+function actionTableButtonLayout(pen: formPen, row: number, col: number, buttons: ActionTableButton[]) {
+  const rect = getCellRect(pen, row, col);
+  const scale = Number(pen.calculative.canvas.store.data.scale || 1);
+  const inset = Math.min(4 * scale, rect.width / 8, rect.height / 8);
+  const gap = Math.min(4 * scale, rect.width / Math.max(8, buttons.length * 4));
+  const width = Math.max(0, (rect.width - inset * 2 - gap * Math.max(0, buttons.length - 1)) / Math.max(1, buttons.length));
+  return buttons.map((button, index) => ({
+    button,
+    rect: { x: rect.x + inset + index * (width + gap), y: rect.y + inset, width, height: Math.max(0, rect.height - inset * 2) }
+  }));
+}
+
+/** 解析运行点击对应的正文行和按钮，表头、分页脚、禁用项及加载项都不可命中。 */
+export function resolveActionTableHit(pen: formPen, point: Point) {
+  const buttons = actionTableButtonsForPen(pen);
+  if (!buttons.length || point.y > paginationLayout(pen).bodyBottom || pen.calculative.actionTableRuntime?.loading) return;
+  const cell = getCellIndex(pen, point);
+  const headerRows = pen.hasHeader === false ? 0 : 1;
+  const actionColumn = Math.max(0, Number(pen.colPos?.length || 1) - 1);
+  if (cell.row < headerRows || cell.row >= Number(pen.data?.length || 0) || cell.col !== actionColumn) return;
+  const target = actionTableButtonLayout(pen, cell.row, cell.col, buttons)
+    .find((item) => pointInRect(point, item.rect));
+  if (!target || target.button.disabled) return;
+  const sourceRow = Array.isArray(pen.data[cell.row]) ? pen.data[cell.row] : [pen.data[cell.row]];
+  return {
+    rowIndex: cell.row - headerRows + 1,
+    rowData: [...sourceRow],
+    buttonId: target.button.value
+  };
+}
+
+/** 操作列绘制真实按钮，当前在途行只让对应按钮显示加载占位。 */
+function drawActionTableButtons(ctx: CanvasRenderingContext2D, pen: formPen, row: number, col: number, buttons: ActionTableButton[]) {
+  const headerRows = pen.hasHeader === false ? 0 : 1;
+  const rowIndex = row - headerRows + 1;
+  const runtime = pen.calculative.actionTableRuntime;
+  for (const item of actionTableButtonLayout(pen, row, col, buttons)) {
+    const loading = runtime?.loading === true && runtime.rowIndex === rowIndex && runtime.buttonId === item.button.value;
+    ctx.save();
+    ctx.globalAlpha = item.button.disabled ? 0.38 : loading ? 0.62 : 1;
+    ctx.strokeStyle = pen.activeColor || pen.color || '#424B61';
+    ctx.fillStyle = pen.activeBackground || pen.background || '#ffffff';
+    ctx.fillRect(item.rect.x, item.rect.y, item.rect.width, item.rect.height);
+    ctx.strokeRect(item.rect.x, item.rect.y, item.rect.width, item.rect.height);
+    ctx.fillStyle = pen.activeTextColor || pen.textColor || pen.color || '#424B61';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `${Math.max(10, 12 * Number(pen.calculative.canvas.store.data.scale || 1))}px ${pen.calculative.fontFamily}`;
+    ctx.fillText(loading ? '...' : item.button.label, item.rect.x + item.rect.width / 2, item.rect.y + item.rect.height / 2, Math.max(0, item.rect.width - 6));
+    ctx.restore();
+  }
+}
+
+/** 在表格底部绘制真实分页器，禁用态同时使用透明度和不可命中状态表达。 */
+function drawPagination(ctx: CanvasRenderingContext2D, pen: formPen) {
+  if (!pen.pagination) return;
+  const layout = paginationLayout(pen);
+  const state = paginationState(pen);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pen.calculative.worldRect.x, layout.bodyBottom, pen.calculative.worldRect.width, layout.footerHeight);
+  ctx.fillStyle = pen.background || '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = pen.borderColor || pen.color || '#424B61';
+  ctx.moveTo(pen.calculative.worldRect.x, layout.bodyBottom);
+  ctx.lineTo(pen.calculative.worldRect.ex, layout.bodyBottom);
+  ctx.stroke();
+  ctx.font = `${Math.max(11, 12 * Number(pen.calculative.canvas.store.data.scale || 1))}px ${pen.calculative.fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = pen.textColor || pen.color || '#424B61';
+  ctx.fillText(`${state.page} / ${state.pageCount}`, layout.label.x + layout.label.width / 2, layout.label.y + layout.label.height / 2);
+  for (const [direction, rect] of [['previous', layout.previous], ['next', layout.next]] as const) {
+    const disabled = direction === 'previous' ? state.page <= 1 : state.page >= state.pageCount;
+    ctx.globalAlpha = disabled ? 0.35 : 1;
+    ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
+    ctx.fillText(direction === 'previous' ? '<' : '>', rect.x + rect.width / 2, rect.y + rect.height / 2);
+  }
+  ctx.restore();
 }
 
 export function table2(ctx: CanvasRenderingContext2D, pen: formPen) {
@@ -38,6 +223,7 @@ export function table2(ctx: CanvasRenderingContext2D, pen: formPen) {
     pen.onWheel = onWheel;
     pen.onDestroy = onDestroy;
   }
+  syncPaginationOffset(pen);
   if(pen.data.length !== pen.rowPos?.length){
     pen.initWorldRect = null;
     pen.calculative.isUpdateData = true;
@@ -60,24 +246,17 @@ export function table2(ctx: CanvasRenderingContext2D, pen: formPen) {
   pen.hoverColor = pen.hoverColor || store.styles.hoverColor;
   pen.activeBackground = pen.activeBackground || store.styles.activeBackground;
   pen.hoverBackground = pen.hoverBackground || store.styles.hoverBackground;
-  if (!pen.hasHeader) {
-    ctx.save();
-    ctx.beginPath();
-    const { x, y, width, height } = pen.calculative.worldRect;
-    ctx.fillStyle = '#fff0';
-    ctx.rect(x-1, y-1, width+2, height+2);
-    ctx.fill();
-    ctx.clip();
-  }
   // 画网格线
   drawGridLine(ctx, pen);
 
   // 画单元格
   drawCell(ctx, pen);
 
+  // 分页器使用独立页脚，不覆盖最后一行数据。
+  drawPagination(ctx, pen);
+
   // 画title
   drawNote(ctx, pen);
-  ctx.restore();
   pen.isFirstTime = false;
 }
 
@@ -220,9 +399,9 @@ function initRect(pen: formPen) {
   pen.colStyle = colStyle;
   pen.initScale = pen.calculative.canvas.store.data.scale;
   pen.tableWidth = width;
-  pen.tableHeight = finalHight || height;
+  pen.tableHeight = (finalHight || height) + paginationFooterHeight(pen);
 
-  let h = finalHight || height;
+  let h = pen.tableHeight;
   let w = width;
   let _h = h;
   if(pen.parentId){
@@ -280,6 +459,8 @@ function drawGridLine(ctx: CanvasRenderingContext2D, pen: formPen) {
   }
   // const worldRect = pen.calculative.worldRect;
   const { x, y, width, height, ex, ey } = pen.calculative.worldRect;
+  const bodyBottom = paginationLayout(pen).bodyBottom;
+  const bodyHeight = bodyBottom - y;
   ctx.save();
   ctx.beginPath();
   ctx.strokeStyle = pen.color;
@@ -340,11 +521,11 @@ function drawGridLine(ctx: CanvasRenderingContext2D, pen: formPen) {
         (item * pen.calculative.worldRect.height) / pen.tableHeight -
         pen.offsetY * pen.calculative.canvas.store.data.scale;
       if (pen.hasHeader) {
-        if (y < 0 + pen.rowPos[0] || y > pen.calculative.worldRect.height) {
+        if (y < 0 + pen.rowPos[0] || y > bodyHeight) {
           continue;
         }
       } else {
-        if (y < 0 || y > pen.calculative.worldRect.height) {
+        if (y < 0 || y > bodyHeight) {
           continue;
         }
       }
@@ -366,7 +547,7 @@ function drawGridLine(ctx: CanvasRenderingContext2D, pen: formPen) {
       const x = (item * pen.calculative.worldRect.width) / pen.tableWidth;
       ctx.beginPath();
       ctx.moveTo(pen.calculative.worldRect.x + x, pen.calculative.worldRect.y);
-      ctx.lineTo(pen.calculative.worldRect.x + x, pen.calculative.worldRect.ey);
+      ctx.lineTo(pen.calculative.worldRect.x + x, bodyBottom);
       ctx.strokeStyle = pen.borderColor || pen.color || '#424B61';
       ctx.stroke();
     });
@@ -379,12 +560,25 @@ function drawCell(ctx: CanvasRenderingContext2D, pen: formPen) {
   if (!pen.colPos) {
     return;
   }
+  const actionButtons = actionTableButtonsForPen(pen);
+  const actionColumn = pen.colPos.length - 1;
+  const headerRows = pen.hasHeader === false ? 0 : 1;
 
   if (!pen.calculative.texts) {
     pen.calculative.texts = [];
   }
 
   const textScale = 1;
+  // 无表头表格也必须把正文裁剪在分页页脚上方，并与有表头分支共用一次 save/restore 配对。
+  let bodyClipSaved = false;
+  if (!pen.hasHeader) {
+    const { x, y, width, height } = pen.calculative.worldRect;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x - 1, y - 1, width + 2, Math.max(0, height - paginationFooterHeight(pen)) + 2);
+    ctx.clip();
+    bodyClipSaved = true;
+  }
 
   for (let i = 0; i < pen.rowPos.length; i++) {
     if (pen.hasHeader && i === 1) {
@@ -397,11 +591,12 @@ function drawCell(ctx: CanvasRenderingContext2D, pen: formPen) {
         y +
           (pen.rowPos[0] * pen.calculative.worldRect.height) / pen.tableHeight-1,
         width+2,
-        height -
+          Math.max(0, height - paginationFooterHeight(pen)) -
           (pen.rowPos[0] * pen.calculative.worldRect.height) / pen.tableHeight+2
       );
       ctx.fill();
       ctx.clip();
+      bodyClipSaved = true;
     }
     let { style: rowStyle } = getRow(pen, i);
     for (let j = 0; j < pen.colPos.length; j++) {
@@ -506,7 +701,7 @@ function drawCell(ctx: CanvasRenderingContext2D, pen: formPen) {
       const rect = getCellRect(pen, i, j);
       if (
         rect.y + rect.height < pen.calculative.worldRect.y ||
-        rect.y > pen.calculative.worldRect.height + pen.calculative.worldRect.y
+        rect.y > paginationLayout(pen).bodyBottom
       ) {
         continue;
       }
@@ -531,6 +726,11 @@ function drawCell(ctx: CanvasRenderingContext2D, pen: formPen) {
         ctx.strokeStyle = activeColor;
         ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
         ctx.restore();
+      }
+
+      if (actionButtons.length && i >= headerRows && j === actionColumn) {
+        drawActionTableButtons(ctx, pen, i, j, actionButtons);
+        continue;
       }
 
       // 绘画文本
@@ -659,6 +859,9 @@ function drawCell(ctx: CanvasRenderingContext2D, pen: formPen) {
       ctx.restore();
     }
   }
+  if (bodyClipSaved) {
+    ctx.restore();
+  }
 }
 
 // 添加table节点回调
@@ -733,15 +936,53 @@ function onMouseMove(pen: formPen, e: Point) {
 }
 
 function onMouseLeave(pen: formPen, e: Point) {
-  createInterval(pen);
+  if (pen.pauseOnHover !== false) {
+    createInterval(pen);
+  }
   pen.calculative.hoverCell = undefined;
   //   pen.calculative.activeCell = undefined;
   pen.calculative.canvas.render();
 }
 
 function onMouseDown(pen: formPen, e: Point) {
+  pen.calculative.actionTableHit = undefined;
+  if (turnPaginationPage(pen, e)) {
+    return;
+  }
+  // 锁定画布只记录操作按钮命中上下文，正式动作仍由 ThingsScada 声明式运行器执行。
+  if (pen.calculative.canvas.store.data.locked) {
+    const hit = resolveActionTableHit(pen, e);
+    if (hit) {
+      pen.calculative.actionTableHit = hit;
+      pen.calculative.activeCell = getCellIndex(pen, e);
+      pen.calculative.canvas.render();
+      return;
+    }
+  }
   pen.calculative.activeCell = getCellIndex(pen, e);
   pen.calculative.canvas.render();
+}
+
+/** 判断画布点是否位于分页按钮矩形内，边界也归属于按钮。 */
+function pointInRect(point: Point, rect: { x: number; y: number; width: number; height: number }) {
+  return point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height;
+}
+
+/** 运行锁定画布中的分页点击只修改运行副本页码，不创建编辑历史。 */
+function turnPaginationPage(pen: formPen, point: Point) {
+  if (!pen.pagination || !pen.calculative.canvas.store.data.locked) return false;
+  const layout = paginationLayout(pen);
+  const direction = pointInRect(point, layout.previous) ? -1 : pointInRect(point, layout.next) ? 1 : 0;
+  if (!direction) return false;
+  const state = paginationState(pen);
+  const nextPage = Math.max(1, Math.min(state.pageCount, state.page + direction));
+  if (nextPage !== state.page) {
+    pen.page = nextPage;
+    syncPaginationOffset(pen);
+    pen.children?.forEach((id) => changeChildVisible(pen, pen.calculative.canvas.store.pens[id] as formPen));
+    pen.calculative.canvas.render();
+  }
+  return true;
 }
 
 // 根据坐标，计算在哪个cell
@@ -930,6 +1171,8 @@ function onValue(pen: formPen) {
     let temChildren = deepClone(pen.children);
     pen.children = [];
     onAdd(pen);
+    // 数据或可见行数变化后立即夹取页码和偏移，不等待下一次绘制修正空白页。
+    syncPaginationOffset(pen);
     temChildren &&
       temChildren.forEach((child: string) => {
         pen.calculative.canvas.delForce(pen.calculative.canvas.findOne(child));
@@ -941,12 +1184,13 @@ function onValue(pen: formPen) {
 
 function beforeValue(pen: formPen, value: any) {
   pen.calculative.isUpdateData = false;
-  if (pen.swiper !== undefined) {
-    if (pen.swiper) {
-      createInterval(pen);
-    } else {
-      delInterval(pen);
-    }
+  if ('swiper' in value || 'pagination' in value || 'swiperInterval' in value) {
+    delInterval(pen);
+    createInterval(pen, {
+      swiper: value.swiper ?? pen.swiper,
+      pagination: value.pagination ?? pen.pagination,
+      swiperInterval: value.swiperInterval ?? pen.swiperInterval,
+    });
   }
   if(value.styles){
     pen.initWorldRect = undefined;
@@ -983,7 +1227,7 @@ function beforeValue(pen: formPen, value: any) {
       return Object.assign(value, { data });
     }
 
-    if (value.data || value.styles || value.maxNum || value.rowHeight || value.colWidth) {
+    if (value.data || value.styles || value.columns || value.maxNum || value.rowHeight || value.colWidth || 'pagination' in value || 'hasHeader' in value) {
       pen.calculative.isUpdateData = true;
       pen.initWorldRect = null;
     }
@@ -1015,6 +1259,9 @@ function onWheel(pen: formPen, e: WheelEvent) {
     return;
   }
   if (!pen.maxNum) {
+    return;
+  }
+  if (pen.pagination) {
     return;
   }
   let offset = 0;
@@ -1193,22 +1440,40 @@ function changeChildVisible(pen: formPen, _pen: formPen) {
 
 function onDestroy(pen: any) {
   delInterval(pen);
-}
-
-function delInterval(pen: formPen) {
-  if (pen.interval) {
-    globalThis.clearInterval(pen.interval);
-    pen.interval = null;
+  pen.calculative.actionTableHit = undefined;
+  pen.calculative.actionTableRuntime = undefined;
+  if (pen.timer) {
+    globalThis.clearTimeout(pen.timer);
+    pen.timer = undefined;
   }
 }
 
-function createInterval(pen: formPen) {
-  if (pen.maxNum && pen.swiper) {
-    if (pen.interval) {
+/** 释放表格轮播的运行时计时器，不改动持久化配置。 */
+function delInterval(pen: formPen) {
+  if (pen.calculative.interval) {
+    globalThis.clearInterval(pen.calculative.interval);
+    pen.calculative.interval = undefined;
+  }
+}
+
+/** 表格轮播计时配置允许值更新在正式赋值前重建正确节拍。 */
+interface TableSwiperTimerSettings {
+  swiper?: boolean;
+  pagination?: boolean;
+  swiperInterval?: number;
+}
+
+/** 为启用轮播的表格创建运行时计时器，避免宿主句柄进入保存文档。 */
+function createInterval(pen: formPen, settings: TableSwiperTimerSettings = {}) {
+  const swiper = settings.swiper ?? pen.swiper;
+  const pagination = settings.pagination ?? pen.pagination;
+  if (pen.maxNum && swiper && !pagination) {
+    if (pen.calculative.interval) {
       return;
     }
 
-    pen.interval = globalThis.setInterval(() => {
+    const dwellTicks = Math.max(1, Math.round(Math.max(50, Number(settings.swiperInterval ?? pen.swiperInterval ?? 600)) / 50));
+    pen.calculative.interval = globalThis.setInterval(() => {
       if (pen.offsetY >= pen.calculative.maxOffsetY) {
         pen.offsetY = 0;
         initChildrenStyle(pen);
@@ -1219,7 +1484,7 @@ function createInterval(pen: formPen) {
             pen.calculative.stap = 0;
           }
           pen.calculative.stap += 1;
-          if (pen.calculative.stap == 12) {
+          if (pen.calculative.stap >= dwellTicks) {
             pen.calculative.stap = 0;
             scroll(pen, 1);
           }
@@ -1268,5 +1533,7 @@ function initChildrenStyle(pen: formPen) {
 }
 
 function onMouseEnter(pen: formPen) {
-  delInterval(pen);
+  if (pen.pauseOnHover !== false) {
+    delInterval(pen);
+  }
 }

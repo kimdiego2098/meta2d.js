@@ -83,6 +83,8 @@ export interface leChartPen extends Pen {
   chartsColor?: string[];
   smooth?: boolean;
   chartsRadius?: string[][];
+  /** 3D 饼图向下挤出的画布像素深度，零值保持普通饼图。 */
+  chartsDepth?: number;
   frames?: leChartPen[];
   xAxisData?: string[];
   replaceMode?: ReplaceMode;

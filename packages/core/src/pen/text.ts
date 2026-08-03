@@ -148,11 +148,37 @@ export function calcTextLines(pen: Pen, text = pen.calculative.text) {
   // }
 
   const {keepDecimal} = calc;
-  if (keepDecimal != undefined && textStr.trim() !== "") {
-    const textNum = Number(textStr);
-    if (!isNaN(textNum)) {
-      textStr = textNum.toFixed(keepDecimal)
+  const textNum = Number(textStr);
+  /** 只有显式声明数字展示规则的图元才进入规范化，普通数字文本必须保留原始表达。 */
+  const hasNumericTextRule =
+    keepDecimal != undefined ||
+    Number.isFinite(pen.min) ||
+    Number.isFinite(pen.max) ||
+    Number.isFinite(pen.maxDisplay) ||
+    pen.thousandSeparator === true ||
+    pen.dotMode === true ||
+    pen.hideZero === true ||
+    Boolean(pen.prefix || pen.suffix || pen.unit);
+  if (hasNumericTextRule && (pen.dotMode || (pen.hideZero && textNum === 0))) {
+    textStr = '';
+  } else if (hasNumericTextRule && Number.isFinite(textNum)) {
+    const minimum = Number.isFinite(pen.min) ? Number(pen.min) : Number.NEGATIVE_INFINITY;
+    const maximum = Number.isFinite(pen.max) ? Number(pen.max) : Number.POSITIVE_INFINITY;
+    const normalized = Math.max(minimum, Math.min(maximum, textNum));
+    if (Number.isFinite(pen.maxDisplay) && normalized > Number(pen.maxDisplay)) {
+      textStr = `${Number(pen.maxDisplay)}+`;
+    } else if (pen.thousandSeparator) {
+      const precision = keepDecimal == undefined ? undefined : Math.max(0, Math.min(12, keepDecimal));
+      textStr = normalized.toLocaleString(undefined, precision == undefined ? undefined : {
+        minimumFractionDigits: precision,
+        maximumFractionDigits: precision,
+      });
+    } else if (keepDecimal != undefined) {
+      textStr = normalized.toFixed(keepDecimal);
+    } else {
+      textStr = String(normalized);
     }
+    textStr = `${pen.prefix || ''}${textStr}${pen.suffix || pen.unit || ''}`;
   }
   let lines: string[] = [];
   const oneRowHeight = calc.fontSize * calc.lineHeight;

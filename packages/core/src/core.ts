@@ -79,9 +79,10 @@ import {
 import { deepClone } from './utils/clone';
 import { Event, EventAction, EventName, TriggerCondition } from './event';
 import { ViewMap } from './map';
-// TODO: 这种引入方式，引入 connect， webpack 5 报错
-import { MqttClient } from 'mqtt';
-import * as mqtt from 'mqtt/dist/mqtt.min.js';
+// ThingsScada 只保留上游类型和调用形状，真实运行数据统一经过服务端授权链路。
+import { MqttClient, connect as connectDisabledMqtt } from '../../../../../src/meta2d/adapter/disabledMqttRuntime';
+// 原生 MQTT 入口固定映射到明确拒绝连接的构建边界。
+const mqtt = { connect: connectDisabledMqtt };
 
 import pkg from '../package.json';
 import { lockedError } from './utils/error';
@@ -131,6 +132,8 @@ export class Meta2d {
    * 避免在已拉伸的结果上重复拉伸导致超出屏幕。open 新图纸时置空。
    */
   fillViewSnapshot: Map<string, any> | null = null;
+  /** ThingsScada 在同步连线入口上执行当前版本锚点和拓扑门禁。 */
+  beforeConnectLine?: (from: Pen, to: Pen, fromAnchor?: Point, toAnchor?: Point) => boolean;
   constructor(parent: string | HTMLElement, opts: Options = {}) {
     this.store = useStore(s8());
     this.setOptions(opts);
@@ -294,7 +297,8 @@ export class Meta2d {
       this.store.theme[theme].parentBackground;
     this.setOptions({
       ruleColor: this.store.theme[theme].ruleColor,
-      ruleOptions: this.store.theme[theme].ruleOptions,
+      // 标尺配置必须复制后再交给 setOptions 合并，避免明亮主题原地污染暗黑主题对象。
+      ruleOptions: { ...this.store.theme[theme].ruleOptions },
     });
     // 更新全局的主题css变量
     if(!(this.store.options.themeOnlyCanvas || this.store.data.themeOnlyCanvas)){
@@ -2263,6 +2267,7 @@ export class Meta2d {
       pens.forEach((pen) => {
         calcInView(pen, true);
       });
+      this.canvas.syncStateChildRuntime(parent);
       this.initImageCanvas([parent]);
     }
     this.store.emitter.emit('combine', [parent]);
@@ -2291,7 +2296,9 @@ export class Meta2d {
       child.calculative.hover = false;
       this.setVisible(child, true); // 子节点的 visible 属性已经改变，需要恢复
     });
-    const step = this.isCombine(pen) ? 3 : 2;
+    // 清空 children 前固定组合根删除决策，确保历史条数与事务步长始终一致。
+    const shouldDeleteParent = this.isCombine(pen);
+    const step = shouldDeleteParent ? 3 : 2;
     this.pushHistory({
       type: EditType.Update,
       initPens,
@@ -2308,7 +2315,7 @@ export class Meta2d {
       pens: [pen],
       step,
     });
-    if (this.isCombine(pen)) {
+    if (shouldDeleteParent) {
       this.delete([pen]);
       // delete 会记录 history , 更改 step 即可
       this.store.histories[this.store.histories.length - 1].step = step;
@@ -2365,6 +2372,19 @@ export class Meta2d {
     );
     if (pIdx !== -1) {
       let parent = pens[pIdx];
+      const appendPens = pens.filter(
+        (pen) => pen.id !== parent.id && pen.parentId !== parent.id
+      );
+      if (!appendPens.length) {
+        return;
+      }
+      // 追加状态会同时改变根尺寸、旧子项相对几何和新子项归属，因此用一条更新历史保存完整闭包。
+      const affectedPens = [
+        parent,
+        ...parent.children.map((penId) => this.store.pens[penId]),
+        ...appendPens,
+      ].filter(Boolean);
+      const initPens = deepClone(affectedPens, true);
       // this.pushChildren(parent,[...pens.slice(0, pIdx), ...pens.slice(pIdx + 1)]);
       const rect = getRect(pens);
       Object.assign(parent, rect);
@@ -2375,7 +2395,7 @@ export class Meta2d {
         const childRect = calcRelativeRect(pen.calculative.worldRect, rect);
         Object.assign(pen, childRect);
       });
-      pens.forEach((pen) => {
+      appendPens.forEach((pen) => {
         if (pen.id !== parent.id) {
           parent.children.push(pen.id);
           pen.parentId = parent.id;
@@ -2389,8 +2409,14 @@ export class Meta2d {
           calcInView(pen, true);
         }
       });
+      this.pushHistory({
+        type: EditType.Update,
+        initPens,
+        pens: deepClone(affectedPens, true),
+      });
       this.initImageCanvas(pens);
       this.render();
+      this.store.emitter.emit('appendChild', appendPens);
     } else {
       console.warn('Invalid operation!');
     }
@@ -2492,10 +2518,10 @@ export class Meta2d {
    * @param canDelLocked 是否删除已经锁住的画笔
    */
   delete(pens?: Pen[], canDelLocked = false, history = true) {
-    this.canvas.delete(pens, canDelLocked, history);
+    return this.canvas.delete(pens, canDelLocked, history);
   }
   deleteSync(pens?: Pen[], canDelLocked = false, history = true) {
-    this.canvas.deleteSync(pens, canDelLocked, history);
+    return this.canvas.deleteSync(pens, canDelLocked, history);
   }
 
   scale(scale: number, center = { x: 0, y: 0 }) {
@@ -2544,16 +2570,16 @@ export class Meta2d {
     return data;
   }
 
-  copy(pens?: Pen[]) {
-    this.canvas.copy(pens);
+  async copy(pens?: Pen[]) {
+    return await this.canvas.copy(pens);
   }
 
-  cut(pens?: Pen[]) {
-    this.canvas.cut(pens);
+  async cut(pens?: Pen[]) {
+    return await this.canvas.cut(pens);
   }
 
-  paste() {
-    this.canvas.paste();
+  async paste() {
+    return await this.canvas.paste();
   }
 
   undo() {
@@ -6961,7 +6987,13 @@ export class Meta2d {
         },
       ],
     };
-    this.addPens([line]);
+    // 程序化连线在写入画布前先执行业务门禁，拒绝时不产生图元、历史或增删事件。
+    if (this.beforeConnectLine && !this.beforeConnectLine(from, to, fromAnchor, toAnchor)) {
+      return line;
+    }
+
+    // 连线方法保持同步返回，通过门禁后同步初始化新线再建立首尾世界锚点。
+    this.canvas.addPensSync([line]);
 
     connectLine(from, fromAnchor, line, line.calculative.worldAnchors[0]);
     connectLine(to, toAnchor, line, line.calculative.worldAnchors[1]);

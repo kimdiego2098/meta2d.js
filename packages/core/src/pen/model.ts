@@ -358,6 +358,16 @@ export interface Pen extends Rect {
   events?: Event[];
 
   iframe?: string;
+  /** iframe 只接受当前产品允许的沙箱令牌。 */
+  iframeSandbox?: string;
+  /** iframe 的 Permissions Policy allow 属性。 */
+  iframeAllow?: string;
+  /** iframe 是否接受指针和键盘交互。 */
+  interactive?: boolean;
+  /** iframe 导航期间显示的受控加载文字。 */
+  iframeLoadingText?: string;
+  /** iframe 原生错误事件触发时显示的受控错误文字。 */
+  iframeErrorText?: string;
   video?: string;
   audio?: string;
 
@@ -378,6 +388,21 @@ export interface Pen extends Rect {
   flipY?: boolean;
 
   fillTexts?: string[];
+
+  /** 数字文本是否使用本地化千分位分隔。 */
+  thousandSeparator?: boolean;
+  /** 数字文本前缀。 */
+  prefix?: string;
+  /** 数字文本后缀。 */
+  suffix?: string;
+  /** 数字文本单位，仅在未配置后缀时使用。 */
+  unit?: string;
+  /** 徽标超过该值时显示上限标记。 */
+  maxDisplay?: number;
+  /** 徽标是否仅显示状态圆点。 */
+  dotMode?: boolean;
+  /** 数值为零时是否隐藏文本。 */
+  hideZero?: boolean;
 
   hiddenText?: boolean; // 隐藏 text
   keepDecimal?: number; // undefined 显示原内容；0 显示整数
@@ -624,6 +649,8 @@ export interface Pen extends Rect {
     canvas?: Canvas;
 
     iframe?: string;
+    /** iframe 外部元素当前加载终态只存在于运行计算对象。 */
+    iframeStatus?: 'loading' | 'loaded' | 'error';
     video?: string;
     audio?: string;
     media?: HTMLMediaElement;
@@ -637,6 +664,7 @@ export interface Pen extends Rect {
     hiddenText?: boolean; // 隐藏 text
     keepDecimal?: number; // undefined 显示原内容；0 显示整数；保留几位小数
     showChild?: number; // 第几个子元素展示 undefined 即展示全部
+    stateHidden?: boolean; // 状态组合隐藏分支的运行时资源释放标记
     animateDotSize?: number; // 线条原点动画，原点大小
     zIndex?: number; //dom节点 z-index;
     // media element

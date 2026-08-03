@@ -15,11 +15,27 @@ export enum ReplaceMode {
   ReplaceAll,
 }
 export interface formPen extends Pen {
+  /** ThingsScada 结构化列定义由 table2 直接消费，不从二维表头反向解析。 */
+  columns?: {
+    id: string;
+    title: string;
+    width: number;
+    align: 'left' | 'center' | 'right';
+  }[];
+  /** 多操作列表格按钮使用 value 与声明式交互建立稳定映射。 */
+  actionButtons?: {
+    id: string;
+    label: string;
+    value: string;
+    disabled: boolean;
+  }[];
   optionPos?: number[];
   direction?: string;
   checkboxWidth?: number;
   isForbidden?: boolean;
   options?: {
+    /** 单选项稳定键独立于可编辑显示文案。 */
+    key?: string;
     isForbidden?: boolean;
     isChecked?: boolean;
     background?: string;
@@ -39,7 +55,24 @@ export interface formPen extends Pen {
     isInput?: boolean;
     maxOffsetY?:number;
     stap?:number;
+    /** 操作按钮命中只保存在运行计算态，不进入工程文档。 */
+    actionTableHit?: {
+      rowIndex: number;
+      rowData: unknown[];
+      buttonId: string;
+    };
+    /** 当前行、按钮和加载状态供 renderer 与运行会话共享。 */
+    actionTableRuntime?: {
+      rowIndex: number;
+      rowData: unknown[];
+      buttonId: string;
+      loading: boolean;
+    };
   } & Pen['calculative'];
+  /** 单选 renderer 和表单绑定共同使用稳定选项键。 */
+  selectKey?: string;
+  /** 单选只支持普通圆点和按钮两种有限主题。 */
+  theme?: 'normal' | 'button';
   checked?: any;
   onColor?: string;
   disable?: boolean;
@@ -82,6 +115,8 @@ export interface formPen extends Pen {
     background?: string;
     width?: number;
     height?: number;
+    /** 列文字对齐随结构化列定义持久化。 */
+    textAlign?: 'left' | 'center' | 'right';
     wheres?: { comparison?: string; key?: string; value?: string }[];
     pens?: formPen[];
   }[];
@@ -99,11 +134,16 @@ export interface formPen extends Pen {
   colStyle?: any;
   maxNum?:number; //最大展示数量
   offsetY?:number;
-  interval?:any;
   oldY?:number;
   row?:number;
   col?:number;
   swiper?:boolean; //是否轮播
+  /** 分页模式保留固定表头和页脚，并按页码切换正文行。 */
+  pagination?: boolean;
+  /** 当前页从一开始计数，运行交互会限制在实际总页数内。 */
+  page?: number;
+  /** 滚动表格每行停留的毫秒数。 */
+  swiperInterval?: number;
   initScale?:number;
   initWorldRect?:Rect;
   disableDefaultClick?:boolean;

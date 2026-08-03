@@ -4009,7 +4009,7 @@ export function setElemPosition(pen: Pen, elem: HTMLElement) {
   }
   const store = pen.calculative.canvas.store;
   const worldRect = pen.calculative.worldRect;
-  elem.style.opacity = pen.globalAlpha + '';
+  elem.style.opacity = String(pen.globalAlpha ?? 1);
   elem.style.position = 'absolute';
   elem.style.outline = 'none';
   elem.style.left = worldRect.x + store.data.x + 'px';
@@ -4018,7 +4018,7 @@ export function setElemPosition(pen: Pen, elem: HTMLElement) {
   elem.style.height = worldRect.height + 'px';
   if(pen.name === 'iframe') {
     elem.style.opacity =
-      pen.calculative.inView ? '1' : '0'; // 是否隐藏元素
+      pen.calculative.inView ? String(pen.globalAlpha ?? 1) : '0'; // iframe 出视口时隐藏，视口内继续保留图元透明度。
   } else {
     elem.style.display =
       pen.calculative.inView != false
@@ -4240,7 +4240,9 @@ export function calcInView(pen: Pen, calcChild = false) {
   }
 
   pen.calculative.inView = true;
-  if(!isShowChild(pen, store)){
+  // 状态组合不可见分支同时标记资源所有权，DOM renderer 据此拒绝重建实例。
+  pen.calculative.stateHidden = !isShowChild(pen, store);
+  if(pen.calculative.stateHidden){
     pen.calculative.inView = false;
   }else if (
     pen.visible == false ||
