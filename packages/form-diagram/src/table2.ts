@@ -330,6 +330,9 @@ function initRect(pen: formPen) {
   const colPos = [];
   const rowPos = [];
   const colStyle = {};
+  // 已有图元尺寸代表组态边界，数据刷新时只重算单元格布局，不允许内容行数改写边界。
+  const configuredWidth = Number(pen.width);
+  const configuredHeight = Number(pen.height);
 
   if (!pen.rowHeight) {
     pen.rowHeight = 40;
@@ -403,21 +406,27 @@ function initRect(pen: formPen) {
 
   let h = pen.tableHeight;
   let w = width;
+  if (Number.isFinite(configuredWidth) && configuredWidth > 0) {
+    w = configuredWidth;
+  }
+  if (Number.isFinite(configuredHeight) && configuredHeight > 0) {
+    h = configuredHeight;
+  }
   let _h = h;
+  /** 仅在表格没有有效组态边界时才使用内容计算尺寸，已有报表边界必须保持不变。 */
+  const hasConfiguredWidth = Number.isFinite(configuredWidth) && configuredWidth > 0;
+  const hasConfiguredHeight = Number.isFinite(configuredHeight) && configuredHeight > 0;
   if(pen.parentId){
     width = w/pen.calculative.canvas.parent.store.pens[pen.parentId].calculative.worldRect.width;
     _h = h/pen.calculative.canvas.parent.store.pens[pen.parentId].calculative.worldRect.height;
   }
-  //   if (!pen.width) {
-  pen.calculative.width = width;
-  pen.calculative.height = _h;
-  pen.calculative.width = width;
-  pen.calculative.height = _h;
+  pen.calculative.width = pen.parentId || !hasConfiguredWidth ? width : w;
+  pen.calculative.height = pen.parentId || !hasConfiguredHeight ? _h : h;
  
-  if (!pen.height) {
+  if (!hasConfiguredHeight) {
     pen.height = pen.calculative.height;
   }
-  if (!pen.width) {
+  if (!hasConfiguredWidth) {
     pen.width = pen.calculative.width;
   }
   let x = pen.x;
@@ -441,8 +450,7 @@ function initRect(pen: formPen) {
     //   y: pen.y + pen.calculative.height / 2,
     // },
   };
-  pen.width = pen.calculative.width;
-  pen.height = pen.calculative.height;
+  // 已存在的 pen.width/pen.height 是设计尺寸，不能被当前缩放后的列宽和行高覆盖。
   if(!pen.initWorldRect){
     pen.initWorldRect = {
       width: pen.calculative.worldRect.width,
