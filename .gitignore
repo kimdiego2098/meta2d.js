@@ -31,3 +31,4 @@ target/
 demo/
 .plans/
 .docs/
+.vs/
