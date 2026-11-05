@@ -491,7 +491,7 @@ export class Meta2d extends HTMLElement {
     super();
 
     // 声明式使用时也要报告失败，同时保留 ready 的拒绝状态供调用方处理。
-    void this.ready.catch((error) => console.warn('画布资源初始化失败：', error));
+    void this.ready.catch((error) => console.warn('Canvas resource initialization failed:', error));
 
     this.attachShadow({ mode: 'open' });
 
@@ -979,7 +979,7 @@ export class Meta2d extends HTMLElement {
         });
       }
     } catch (e) {
-      console.error('注册图形库错误：', e);
+      console.error('Failed to register diagram library:', e);
     }
   }
 
@@ -1549,7 +1549,7 @@ export class Meta2d extends HTMLElement {
       try {
         destroyFns[pen.type]?.call(this, pen);
       } catch (e) {
-        console.warn('销毁 HTML 图元失败：', pen, e);
+        console.warn('Failed to destroy HTML pen:', pen, e);
       }
     }
 
@@ -1562,7 +1562,7 @@ export class Meta2d extends HTMLElement {
           instance.destroy();
         }
       } catch (e) {
-        console.warn('销毁 HTML 图元实例失败：', id, e);
+        console.warn('Failed to destroy HTML pen instance:', id, e);
       }
     });
     this.componentInstanceMap.clear();
@@ -3463,7 +3463,7 @@ export class Meta2d extends HTMLElement {
     let targets = pens?.length ? pens : this.activePens;
     targets = targets?.filter((pen) => !pen.parentId && !pen.locked && pen.visible !== false);
     if (!targets?.length || targets.length < 2) {
-      console.warn('组合至少需要两个未锁定的图元');
+      console.warn('Grouping requires at least two unlocked pens');
       return;
     }
 
@@ -3541,7 +3541,7 @@ export class Meta2d extends HTMLElement {
       (pen) => pen.type === 'group' && !pen.parentId && !pen.locked && pen.visible !== false,
     );
     if (!groupPens?.length) {
-      console.warn('没有可解组的组合');
+      console.warn('No group available to ungroup');
       return;
     }
 

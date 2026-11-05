@@ -130,7 +130,7 @@ export function connectIot(source: Datasource, callback: (msg: unknown, source: 
   const task = openIot(source, plan, controller.signal, callback).then((result) => {
     connection = result;
   }).catch((error) => {
-    if (!controller.signal.aborted) console.error('物联网连接失败：', error);
+    if (!controller.signal.aborted) console.error('IoT connection failed:', error);
   });
   return {
     datasource: source,
@@ -177,7 +177,7 @@ async function openIot(source: Datasource, plan: IotConnectionPlan, signal: Abor
   const unsubscribe = async () => {
     if (!source.unsubscribeConfig?.url) return;
     try { await request(source.unsubscribeConfig, undefined, { token, room }); }
-    catch (error) { console.error('物联网取消订阅失败：', error); }
+    catch (error) { console.error('Failed to unsubscribe from IoT:', error); }
   };
   let client: MqttClient;
   try {
@@ -228,13 +228,13 @@ async function openIot(source: Datasource, plan: IotConnectionPlan, signal: Abor
           try {
             return [buildAggregate(item, token, currentVars)];
           } catch (error) {
-            console.error('历史聚合参数无效：', item.id, error);
+            console.error('Invalid history aggregation parameters:', item.id, error);
             return [];
           }
         });
         if (payload.length) client.publish(aggregateTopic, JSON.stringify(payload));
       } catch (error) {
-        console.error('历史聚合请求失败：', error);
+        console.error('History aggregation request failed:', error);
       } finally {
         publishing = false;
         if (pending.size && ready && !closed) void publish([], client);
@@ -280,7 +280,7 @@ async function openIot(source: Datasource, plan: IotConnectionPlan, signal: Abor
       const current = ++version;
       client.subscribe([propertyTopic], (error) => {
         if (closed || signal.aborted || current !== version) return;
-        if (error) { console.error('物联网 topic 订阅失败：', error); return; }
+        if (error) { console.error('IoT topic subscription failed:', error); return; }
         ready = true;
         clearTimers();
         const ping = connectConfig.ping;
@@ -295,13 +295,13 @@ async function openIot(source: Datasource, plan: IotConnectionPlan, signal: Abor
     client.on('offline', offline);
     client.on('close', offline);
     client.on('error', (error) => {
-      if (!closed) console.error('物联网 MQTT 连接失败：', error);
+      if (!closed) console.error('IoT MQTT connection failed:', error);
     });
     client.on('message', (topic, message) => {
       if (closed || signal.aborted) return;
       try {
         callback(normalizeMessageData(message, source, { topic }, (raw) => JSON.parse(raw.toString())), source);
-      } catch (error) { console.error('物联网消息解析失败：', error); }
+      } catch (error) { console.error('Failed to parse IoT message:', error); }
     });
     let closing: Promise<void>;
     const instance: IotInstance = {

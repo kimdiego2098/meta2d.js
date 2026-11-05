@@ -73,7 +73,7 @@ function ensureGeoMap(pen: EChartsPen, instance: EChartsType): Promise<void> {
     try {
       echarts.registerMap(geoName, geoJson);
     } catch (error) {
-      console.error('[meta2d:echarts] 注册地图失败。', { geoName, error });
+      console.error('[meta2d:echarts] Failed to register map.', { geoName, error });
     }
     state.geoPromise = Promise.resolve();
     return state.geoPromise;
@@ -95,7 +95,7 @@ function ensureGeoMap(pen: EChartsPen, instance: EChartsType): Promise<void> {
       echarts.registerMap(geoName, data as any);
     })
     .catch((error) => {
-      console.error('[meta2d:echarts] 加载地图失败。', { geoName, geoUrl, error });
+      console.error('[meta2d:echarts] Failed to load map.', { geoName, geoUrl, error });
     });
   return state.geoPromise;
 }
@@ -163,7 +163,7 @@ function normalizeOption(option: unknown): unknown {
           item[key] = new Function(`return (${child})`)();
           return;
         } catch (error) {
-          console.error('[meta2d:echarts] 转换函数配置失败。', { key, value: child, error });
+          console.error('[meta2d:echarts] Failed to configure conversion function.', { key, value: child, error });
         }
       }
       item[key] = walk(child);
@@ -187,7 +187,7 @@ function safeSetOption(instance: EChartsType | undefined, option: unknown): bool
     try {
       instance.clear();
     } catch {}
-    console.warn('[meta2d:echarts] 图表 option 无法应用，已隔离异常以保证画布继续绘制。', { option, error });
+    console.warn('[meta2d:echarts] Cannot apply chart option; error isolated so canvas rendering can continue.', { option, error });
     return false;
   }
 }
@@ -212,7 +212,7 @@ async function runInitJs(meta2d: Meta2d, pen: EChartsPen, instance: EChartsType)
       pen.echarts.option = instance.getOption() as EChartsOption;
     }
   } catch (error) {
-    console.error('[meta2d:echarts] 执行初始化脚本失败。', { penId: pen.id, error });
+    console.error('[meta2d:echarts] Initialization script failed.', { penId: pen.id, error });
   }
 }
 
@@ -297,7 +297,7 @@ export function create(this: Meta2d, pen: EChartsPen): HTMLElement | void {
         if (state.destroyed || this.componentInstanceMap.get(pen.id) !== instance) return;
         return runInitJs(this, pen, instance);
       })
-      .catch((error) => console.error('[meta2d:echarts] 初始化图表失败。', { penId: pen.id, error }));
+      .catch((error) => console.error('[meta2d:echarts] Failed to initialize chart.', { penId: pen.id, error }));
   }
 
   return div;
@@ -413,7 +413,7 @@ export function afterUpdate(this: Meta2d, pen: EChartsPen, values: any): void {
         }
       })
       .catch((error) => {
-        console.error('[meta2d:echarts] 更新图表失败。', { penId: pen.id, error });
+        console.error('[meta2d:echarts] Failed to update chart.', { penId: pen.id, error });
       });
   }
 

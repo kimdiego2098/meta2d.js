@@ -9,7 +9,7 @@ export function connectSQL(datasource: Datasource, callback: (msg: unknown, data
   try { buildSqlRequest(config); }
   catch (error) {
     instance.cancel = true;
-    console.error('SQL 配置错误：', error);
+    console.error('SQL configuration error:', error);
     return { instance, datasource };
   }
   const run = async () => {
@@ -31,7 +31,7 @@ export function connectSQL(datasource: Datasource, callback: (msg: unknown, data
       if (result?.error) throw new Error(String(result.error));
       if (!instance.cancel) callback(sqlValues(config.dataPoint, result), datasource);
     } catch (error) {
-      if (!instance.controller.signal.aborted) console.error('SQL 查询失败：', error);
+      if (!instance.controller.signal.aborted) console.error('SQL query failed:', error);
     } finally {
       // 上次请求完成后再轮询，避免慢查询堆积；断开后不再回调或安排新任务。
       if (!instance.cancel && config.interval > 0) {

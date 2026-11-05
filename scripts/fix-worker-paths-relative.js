@@ -5,10 +5,10 @@ const path = require('path');
 function fixWorkerPaths() {
   const filePath = path.resolve(__dirname, '../dist/meta2d.js/meta2d.min.js');
 
-  console.log('正在检查文件:', filePath);
+  console.log('Checking file:', filePath);
 
   if (!fs.existsSync(filePath)) {
-    console.error('❌ meta2d.min.js 文件不存在:', filePath);
+    console.error('❌ meta2d.min.js not found:', filePath);
     return;
   }
 
@@ -38,16 +38,16 @@ function fixWorkerPaths() {
       if (pattern.test(content)) {
         content = content.replace(pattern, `"./${name}"`);
         modified = true;
-        console.log(`✅ 修复 ${name} 路径`);
+        console.log(`✅ Fixed ${name} path`);
       }
     });
   });
 
   if (modified) {
     fs.writeFileSync(filePath, content, 'utf8');
-    console.log('✅ Worker 路径已修复');
+    console.log('✅ Worker paths fixed');
   } else {
-    console.log('ℹ️  未找到需要修复的 Worker 路径');
+    console.log('ℹ️  No Worker paths require fixing');
   }
 }
 

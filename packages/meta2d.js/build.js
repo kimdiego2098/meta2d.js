@@ -87,13 +87,13 @@ const builds = [
 ];
 
 async function buildAll() {
-  console.log('🚀 开始独立构建各图库...\n');
+  console.log('🚀 Building individual diagram libraries...\n');
 
   // 第一次构建清空目录
   let isFirst = true;
 
   for (const config of builds) {
-    console.log(`📦 正在构建: ${config.description} (${config.name}.js)`);
+    console.log(`📦 Building: ${config.description} (${config.name}.js)`);
 
     try {
       const buildConfig = {
@@ -131,19 +131,19 @@ async function buildAll() {
 
       await build(buildConfig);
 
-      console.log(`✅ ${config.name}.js 构建完成\n`);
+      console.log(`✅ ${config.name}.js build completed\n`);
       isFirst = false;
     } catch (error) {
-      console.error(`❌ ${config.name} 构建失败:`, error);
+      console.error(`❌ ${config.name} build failed:`, error);
       process.exit(1);
     }
   }
 
-  console.log('🎉 所有文件构建完成！');
-  console.log('\n📁 输出目录: ../../dist/meta2d.js/');
+  console.log('🎉 All files built!');
+  console.log('\n📁 Output directory: ../../dist/meta2d.js/');
 
   // 复制发包文件
-  console.log('\n📋 复制发包文件...');
+  console.log('\n📋 Copying package files...');
   const fs = await import('fs');
   const outDir = resolve(__dirname, '../../dist/meta2d.js');
 
@@ -155,19 +155,19 @@ async function buildAll() {
     resolve(outDir, 'package.json'),
     JSON.stringify(packageJson, null, 2)
   );
-  console.log('✅ package.json 已复制');
+  console.log('✅ package.json copied');
 
   // 复制 README.md
   fs.copyFileSync(
     resolve(__dirname, 'README.publish.md'),
     resolve(outDir, 'README.md')
   );
-  console.log('✅ README.md 已复制');
+  console.log('✅ README.md copied');
 
-  console.log('\n✨ 发包准备完成！可以运行: cd dist/meta2d.js && npm publish');
+  console.log('\n✨ Package ready! Run: cd dist/meta2d.js && npm publish');
 }
 
 buildAll().catch((error) => {
-  console.error('构建失败:', error);
+  console.error('Build failed:', error);
   process.exit(1);
 });

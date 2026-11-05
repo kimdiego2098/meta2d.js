@@ -23,7 +23,7 @@ export function injectIconfontCss(cssUrl: string, shadowRoot: ShadowRoot | null)
   try {
     resolvedUrl = new URL(cssUrl, ownerDocument.baseURI).href;
   } catch (error) {
-    console.warn(`图标字体 CSS 地址无效：${cssUrl}`, error);
+    console.warn(`Invalid icon font CSS URL: ${cssUrl}`, error);
     return;
   }
 

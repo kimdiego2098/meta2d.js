@@ -278,7 +278,7 @@ class ThemeManager {
 
   register(meta2d: Meta2d, name: string, input: ThemeInput): Meta2dTheme | undefined {
     if (!name?.trim()) {
-      console.warn('主题名称不能为空。');
+      console.warn('Theme name must not be empty.');
       return;
     }
     try {
@@ -287,7 +287,7 @@ class ThemeManager {
       state.registry.set(name, theme);
       return cloneTheme(theme);
     } catch (error) {
-      console.warn(`注册主题 ${name} 失败：`, error);
+      console.warn(`Failed to register theme ${name}:`, error);
       return;
     }
   }
@@ -296,7 +296,7 @@ class ThemeManager {
     const state = this.getState(meta2d);
     const resolvedName = state.registry.has(name) ? name : 'dark';
     if (resolvedName !== name) {
-      console.warn(`未找到主题 ${name}，已回退到 dark。`);
+      console.warn(`Theme ${name} not found; falling back to dark.`);
     }
     const theme = state.registry.get(resolvedName) || defaultThemes.dark;
     meta2d.data.theme = resolvedName;
@@ -332,7 +332,7 @@ class ThemeManager {
       try {
         changeThemeFns[pen.type]?.call(meta2d, pen, { ...theme.variables });
       } catch (error) {
-        console.warn(`图元 ${pen.id || pen.type} 切换主题失败：`, error);
+        console.warn(`Failed to change theme for pen ${pen.id || pen.type}:`, error);
       }
     }
   }

@@ -198,7 +198,7 @@ function loadFontsInWorker(worker: Worker, fontFaceCss: string, target: string) 
     worker.postMessage({ action: WorkerMessage.FontLoad, fontFaceCss });
   } catch (error) {
     // Worker 字体是渐进增强能力，发送失败不影响画布打开。
-    console.warn(`${target}字体加载消息发送失败`, error);
+    console.warn(`Failed to send font loading message to ${target}`, error);
   }
 }
 

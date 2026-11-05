@@ -793,7 +793,7 @@ function updateNodeProperties(player: Player, pens: Pen[], updatedPens?: Pen[]) 
         probe.count('anim:clobber');
         if (clobberLogged < 20) {
           clobberLogged++;
-          console.warn('[anim clobber] 动画把没被动画的几何写回了原值', {
+          console.warn('[anim clobber] Animation restored geometry that was not being animated', {
             id: reg.id,
             now: { width: reg.width, height: reg.height, rotate: reg.rotate },
             writtenBack: { width: p.width, height: p.height, rotate: p.rotate },

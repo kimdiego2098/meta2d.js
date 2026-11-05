@@ -84,9 +84,9 @@ export class PixiRenderer extends BaseRenderer {
     let texture: Texture
     try {
       texture = await Assets.load('/img/test.svg')
-      console.log('PixiJS 图片加载成功:', texture)
+      console.log('PixiJS image loaded:', texture)
     } catch (error) {
-      console.error('PixiJS 图片加载失败:', error)
+      console.error('PixiJS image load failed:', error)
       return
     }
 
@@ -106,7 +106,7 @@ export class PixiRenderer extends BaseRenderer {
       this.app.stage.addChild(sprite)
     }
 
-    console.log(`PixiJS 已添加 ${count} 个图片精灵`)
+    console.log(`PixiJS added ${count} image sprites`)
   }
 
   async renderTexts(count: number): Promise<void> {

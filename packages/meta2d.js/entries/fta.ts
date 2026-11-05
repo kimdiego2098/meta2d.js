@@ -12,7 +12,7 @@ function autoRegister() {
     meta2dElements.forEach((el: any) => {
       if (el && el.registerElement && penDefines) {
         el.registerElement(penDefines);
-        console.log('[Meta2d FTA] 已注册 FTA 图元');
+        console.log('[Meta2d FTA] FTA pens registered');
       }
     });
   }

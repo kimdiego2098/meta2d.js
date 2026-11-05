@@ -98,7 +98,7 @@ export async function register(filePath: string) {
       connectMap[c.type] = c;
     }
   } catch (e) {
-    console.error('注册自定义通信错误：', e);
+    console.error('Failed to register custom communication:', e);
   }
 }
 
@@ -188,7 +188,7 @@ export async function onStartConnect(e: MessageEvent | Datasource, snapshot?: Co
       if (datasource.collaborator) collaborateConnection = conn;
     }
   } catch (error) {
-    console.error('数据源连接失败：', error);
+    console.error('Data source connection failed:', error);
   } finally {
     // 成功、无有效订阅或异常退出，都统一移除启动占位。
     connections = connections.filter((c) => c !== opening);
@@ -207,7 +207,7 @@ export async function onStopConnect(e: MessageEvent) {
   closing = Promise.all([closing, ...conns.map(async (conn) => {
     if (!conn.instance) return;
     try { await connectMap[conn.datasource.type].disconnect?.(conn); }
-    catch (error) { console.error('断开数据源失败：', error); }
+    catch (error) { console.error('Failed to disconnect data source:', error); }
   })]).then(() => {});
   return closing;
 }
@@ -216,7 +216,7 @@ export async function onSendData(e: MessageEvent) {
   try {
     await sendData(e.data.datasource, e.data.data, e.data.callback);
   } catch (error) {
-    console.error('[meta2d] 发送数据失败:', error);
+    console.error('[meta2d] Failed to send data:', error);
   }
 }
 
@@ -252,7 +252,7 @@ export function setMessageNormalizer(js?: string) {
   try {
     messageNormalizer = new Function('e', 'context', js) as any;
   } catch (e) {
-    console.error('自定义消息格式转换函数的脚本错误：', e);
+    console.error('Custom message format conversion script failed:', e);
   }
 }
 
@@ -380,7 +380,7 @@ async function sendData(datasource: Datasource, data: any, callback?: string) {
     case 'HTTP':
       return sendHttpData(datasource, data, callback);
     default:
-      console.warn(`[meta2d] 暂不支持 ${datasource.type} 数据源发送数据`);
+      console.warn(`[meta2d] Sending data is not supported for data source ${datasource.type}`);
   }
 }
 

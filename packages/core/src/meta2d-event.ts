@@ -116,7 +116,7 @@ function judgeCondition(this: Meta2d, pen: Pen, condition: Condition) {
           FnMap.set(condition, func);
           can = func(pen, { meta2d: this });
         } catch (err) {
-          console.error('[meta2d]: 在创建函数时出现错误:', err, 'code:', fn);
+          console.error('[meta2d]: Failed to create function:', err, 'code:', fn);
           can = false;
         }
       }
@@ -224,7 +224,7 @@ function onLink(this: Meta2d, pen: Pen, e: PenAction) {
     window.open(url, params ?? '_blank');
     return;
   }
-  console.warn('[meta2d] 链接地址不是字符串');
+  console.warn('[meta2d] Link address must be a string');
 }
 
 function onSetProps(this: Meta2d, pen: Pen, e: PenAction) {
@@ -278,7 +278,7 @@ function onStartAnimate(this: Meta2d, pen: Pen, e: PenAction) {
     this.startAnimate(pens, { name: params });
     return;
   }
-  console.warn('[meta2d] 没有指定要播放动画的图元');
+  console.warn('[meta2d] No pen specified for animation playback');
 }
 
 function onPauseAnimate(this: Meta2d, pen: Pen, e: PenAction) {
@@ -304,7 +304,7 @@ function onJS(this: Meta2d, pen: Pen, e: PenAction) {
       FnMap.set(e, func);
       func(pen, e.payload.params, { meta2d: this });
     } catch (err) {
-      console.error('[meta2d]: 在创建函数时出现错误:', err, 'code:', e.payload.value);
+      console.error('[meta2d]: Failed to create function:', err, 'code:', e.payload.value);
     }
   } else {
     FnMap.get(e)?.(pen, e.payload.params, { meta2d: this });
@@ -314,7 +314,7 @@ function onJS(this: Meta2d, pen: Pen, e: PenAction) {
 function onGlobalFn(this: Meta2d, pen: Pen, e: PenAction) {
   const { value, params } = e.payload;
   if (typeof value !== 'string') {
-    console.warn('[meta2d] 全局函数名必须为字符串类型');
+    console.warn('[meta2d] Global function name must be a string');
     return;
   }
 
@@ -326,7 +326,7 @@ function onGlobalFn(this: Meta2d, pen: Pen, e: PenAction) {
 function onEmit(this: Meta2d, pen: Pen, e: PenAction) {
   const { value, params } = e.payload;
   if (typeof value !== 'string') {
-    console.warn('[meta2d] Emit值必须为字符串');
+    console.warn('[meta2d] Emit value must be a string');
     return;
   }
   this.emitter.emit(value, {
@@ -429,7 +429,7 @@ async function sendHttpDataInMainThread(this: Meta2d, datasource: any, pen: Pen,
     });
 
     if (!response.ok) {
-      console.error(`[meta2d] HTTP 请求失败: ${response.status} ${response.statusText}`);
+      console.error(`[meta2d] HTTP request failed: ${response.status} ${response.statusText}`);
       return;
     }
 
@@ -444,10 +444,10 @@ async function sendHttpDataInMainThread(this: Meta2d, datasource: any, pen: Pen,
       ) => void;
       fn({ meta2d: this }, JSON.stringify(responseData), pen);
     } catch (error: any) {
-      console.error('[meta2d] callback 执行失败:', error);
+      console.error('[meta2d] Callback failed:', error);
     }
   } catch (error: any) {
-    console.error('[meta2d] HTTP 请求错误:', error);
+    console.error('[meta2d] HTTP request error:', error);
   }
 }
 
@@ -474,7 +474,7 @@ function appendQueryToUrl(url: string, data: any) {
 function onPostMessage(this: Meta2d, pen: Pen, e: PenAction) {
   const _pen = this.find(e.target)[0];
   if (_pen.type !== 'iframe' || !_pen.iframe) {
-    console.warn('不是iframe页面');
+    console.warn('Current page is not an iframe');
     return;
   }
   const data: any = getSendData(this, e.payload.data, pen);

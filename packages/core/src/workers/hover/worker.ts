@@ -535,7 +535,7 @@ async function onFontLoad(e: MessageEvent) {
     await loadFontFaceCss(fontFaceCss);
     redrawHoverTextAfterFontsReady();
   } catch (error) {
-    console.warn('交互线程字体加载失败，已使用回退字体', error);
+    console.warn('Interaction worker font load failed; using fallback font', error);
   }
 }
 
@@ -920,7 +920,7 @@ function onDragLineAnchor(e: MessageEvent) {
 
   if (!drawingLine) {
     if (!activeLine) {
-      console.warn('是否鼠标抖动引起active失效');
+      console.warn('Checking whether mouse jitter invalidated active state');
       return;
     }
     drawingLine = activeLine;
@@ -1043,7 +1043,7 @@ function onDragLineAnchor(e: MessageEvent) {
 function onDragLineAnchorCp1(e: MessageEvent) {
   if (!drawingLine) {
     if (!activeLine) {
-      console.warn('是否鼠标抖动引起active失效');
+      console.warn('Checking whether mouse jitter invalidated active state');
       return;
     }
     drawingLine = activeLine;
@@ -1093,7 +1093,7 @@ function onDragLineAnchorCp1(e: MessageEvent) {
 function onDragLineAnchorCp2(e: MessageEvent) {
   if (!drawingLine) {
     if (!activeLine) {
-      console.warn('是否鼠标抖动引起active失效');
+      console.warn('Checking whether mouse jitter invalidated active state');
       return;
     }
     drawingLine = activeLine;

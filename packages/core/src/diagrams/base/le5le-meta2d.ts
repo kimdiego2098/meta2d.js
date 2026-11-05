@@ -250,7 +250,7 @@ async function loadData(meta2d: Meta2d, pen: Le5leMeta2dPen, child: Meta2d, data
   } catch (error) {
     // 子图纸加载失败不应中断父画布，已有内容保持不变。
     if (state.requestId === requestId) {
-      console.warn('加载嵌入图纸失败：', error);
+      console.warn('Failed to load embedded drawing:', error);
     }
   }
 }

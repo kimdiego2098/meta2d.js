@@ -331,7 +331,7 @@ export async function loadImages(this: Meta2d, inViewIds: string[]) {
     try {
       imageBitmap = await loadSvgAsImageBitmap(url, item.size);
     } catch (error) {
-      console.error('下载或解析SVG错误:', url, error);
+      console.error('Failed to download or parse SVG:', url, error);
       continue;
     } finally {
       // 只清自己那一档；更大的请求已经接手的话不要清掉它
@@ -401,7 +401,7 @@ export async function loadDragImages(this: Meta2d, pens: Pen[]) {
         imageBitmap = await fetchImage(pen.image);
       }
     } catch (error) {
-      console.error('下载或解析拖拽图片错误:', pen.image, error);
+      console.error('Failed to download or parse dragged image:', pen.image, error);
       // 失败了退回原来的尺寸，下次还会再试
       hoverSizes.get(pen.image) === size && (prev ? hoverSizes.set(pen.image, prev) : hoverSizes.delete(pen.image));
       continue;

@@ -1206,7 +1206,7 @@ function queryTextBoxs(box: Rect, out: Pen[]) {
       if (verifyBad <= 20) {
         const got = out.slice(start).map((p) => p.id);
         const want = ref.map((p) => p.id);
-        console.warn('[textBoxIndex verify] 不一致', {
+        console.warn('[textBoxIndex verify] Mismatch', {
           box: { ...box },
           indexOnly: got.filter((id) => !want.includes(id)),
           fullOnly: want.filter((id) => !got.includes(id)),
@@ -1215,7 +1215,7 @@ function queryTextBoxs(box: Rect, out: Pen[]) {
       }
     }
     if (verifyQueries % 500 === 0) {
-      console.info(`[textBoxIndex verify] 已比对 ${verifyQueries} 次查询，不一致 ${verifyBad} 次`);
+      console.info(`[textBoxIndex verify] Compared ${verifyQueries} queries; ${verifyBad} mismatches`);
     }
     return;
   }

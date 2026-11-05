@@ -543,9 +543,9 @@ class App {
       // 重新绑定探针
       this.perfPanel.setMeta2d((this.currentRenderer as Meta2dRenderer).getMeta2d() as any)
 
-      console.log('示例加载完成:', jsonUrl)
+      console.log('Example loading completed:', jsonUrl)
     } catch (error) {
-      console.error('加载示例失败:', error)
+      console.error('Failed to load example:', error)
       alert('加载示例失败: ' + error)
     }
   }
@@ -579,7 +579,7 @@ class App {
       // 重新绑定探针
       this.perfPanel.setMeta2d((this.currentRenderer as Meta2dRenderer).getMeta2d() as any)
 
-      console.log('文件导入成功:', file.name)
+      console.log('File imported:', file.name)
 
       // 清空 file input，允许重复导入同一文件
       const fileInput = document.getElementById('fileInput') as HTMLInputElement
@@ -587,7 +587,7 @@ class App {
         fileInput.value = ''
       }
     } catch (error) {
-      console.error('导入文件失败:', error)
+      console.error('Failed to import file:', error)
       alert('导入文件失败: ' + error)
     }
   }
@@ -645,7 +645,7 @@ class App {
       const callsDone = performance.now() - startTime
       await this.currentRenderer.waitFirstPaint()
       const firstPaintTime = performance.now() - startTime
-      console.log(`[${lib}] 首屏 ${firstPaintTime.toFixed(0)}ms（其中调用返回 ${callsDone.toFixed(0)}ms）`)
+      console.log(`[${lib}] First paint ${firstPaintTime.toFixed(0)}ms (calls returned in ${callsDone.toFixed(0)}ms)`)
       this.performanceMonitor.setFirstPaintTime(firstPaintTime)
 
       // 只有 meta2d 有探针
@@ -662,7 +662,7 @@ class App {
       this.startPerformanceMonitoring()
 
     } catch (error) {
-      console.error('加载库失败:', error)
+      console.error('Failed to load library:', error)
       canvasArea.innerHTML = `<div class="error-message">加载 ${lib} 失败: ${error}</div>`
     }
   }

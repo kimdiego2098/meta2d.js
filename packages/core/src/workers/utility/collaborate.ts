@@ -275,7 +275,7 @@ export function applyCollaboratePatch(this: Meta2d, value: unknown): boolean {
     if (documentData) this.emitter.emit('dataUpdate', documentData);
     return true;
   } catch (error) {
-    console.warn('[meta2d] 收到无效协作文档补丁：', error);
+    console.warn('[meta2d] Received invalid collaboration document patch:', error);
     return false;
   }
 }
@@ -549,13 +549,13 @@ function connectRoom(e: MessageEvent, generation: number) {
 
     if (maxReconnects && reconnects >= maxReconnects) {
       client = undefined;
-      console.info('Websocket 已达到最大重连次数。');
+      console.info('WebSocket maximum reconnection attempts reached.');
       return;
     }
 
     reconnects += 1;
 
-    console.info('Websocket 重连...');
+    console.info('Reconnecting WebSocket...');
     // 使用递增延迟重连，避免服务端异常时形成连接请求风暴。
     const reconnectDelay = Math.min(reconnects * 1000, 5000);
     reconnectTimer = setTimeout(() => {
@@ -603,7 +603,7 @@ export function onCollaborateCallback(this: Meta2d, e: MessageEvent) {
   try {
     data = JSON.parse(e.data.msgs);
   } catch (error) {
-    console.warn('多人协作消息格式错误：', error);
+    console.warn('Invalid collaboration message format:', error);
     return;
   }
   // 房间成员变化

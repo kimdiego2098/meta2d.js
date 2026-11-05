@@ -2050,7 +2050,7 @@ async function onFontLoad(e: MessageEvent) {
     await loadFontFaceCss(fontFaceCss);
     redrawTextAfterFontsReady();
   } catch (error) {
-    console.warn('渲染线程字体加载失败，已使用回退字体', error);
+    console.warn('Render worker font load failed; using fallback font', error);
   }
 }
 
@@ -4306,7 +4306,7 @@ function auditPatch(d: any) {
   probe.sample('audit:patchPx', px);
   if (!px) {
     patchAuditSeen % 10 === 0 &&
-      console.info(`[patchAudit] 已审 ${patchAuditSeen} 次 Patch，不一致 ${patchAuditBad} 次`);
+      console.info(`[patchAudit] Audited ${patchAuditSeen} patches; ${patchAuditBad} mismatches`);
     return;
   }
   patchAuditBad++;
@@ -4343,7 +4343,7 @@ function auditPatch(d: any) {
     }
   }
   console.warn(
-    '[patchAudit] Patch 重绘与参照 T 不一致 ' +
+    '[patchAudit] Patch repaint differs from reference T ' +
       JSON.stringify({
         px,
         maxD,

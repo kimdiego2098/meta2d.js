@@ -39,7 +39,7 @@ export async function onFetchImage(e: MessageEvent) {
         imageMap = {};
       }
     } catch (error) {
-      console.error('处理图片错误:', url, error);
+      console.error('Failed to process image:', url, error);
     }
   }
 
@@ -81,7 +81,7 @@ export async function onFetchImage(e: MessageEvent) {
         gifMap = {};
       }
     } catch (error) {
-      console.error('下载或解析动图错误:', url, error);
+      console.error('Failed to download or parse animated image:', url, error);
       gifFailed.push(url);
     }
   }
@@ -171,7 +171,7 @@ export async function fetchImage(url: string): Promise<ImageBitmap | undefined> 
       throw new Error('Empty image blob');
     }
   } catch (error) {
-    console.error('下载或解析图片错误:', url, error);
+    console.error('Failed to download or parse image:', url, error);
     return undefined;
   }
 
@@ -179,7 +179,7 @@ export async function fetchImage(url: string): Promise<ImageBitmap | undefined> 
     return await createImageBitmap(blob);
   } catch (error) {
     const contentType = response.headers.get('content-type') || blob.type || 'unknown';
-    console.error('图片解码失败:', url, { contentType, size: blob.size }, error);
+    console.error('Image decoding failed:', url, { contentType, size: blob.size }, error);
     return undefined;
   }
 }

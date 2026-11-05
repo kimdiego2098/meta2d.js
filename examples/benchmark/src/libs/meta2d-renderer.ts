@@ -411,9 +411,9 @@ export class Meta2dRenderer extends BaseRenderer {
       this.textBaseY = []
       this.animationPenIds = []
 
-      console.log('示例加载成功:', jsonUrl)
+      console.log('Example loaded:', jsonUrl)
     } catch (error) {
-      console.error('加载示例失败:', error)
+      console.error('Failed to load example:', error)
       throw error
     }
   }
@@ -441,9 +441,9 @@ export class Meta2dRenderer extends BaseRenderer {
       this.textBaseY = []
       this.animationPenIds = []
 
-      console.log('数据加载成功')
+      console.log('Data loaded')
     } catch (error) {
-      console.error('加载数据失败:', error)
+      console.error('Failed to load data:', error)
       throw error
     }
   }

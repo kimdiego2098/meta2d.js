@@ -12,7 +12,7 @@ function autoRegister() {
     meta2dElements.forEach((el: any) => {
       if (el && el.registerElement && penDefines) {
         el.registerElement(penDefines);
-        console.log('[Meta2d Chart] 已注册 Chart 图元');
+        console.log('[Meta2d Chart] Chart pens registered');
       }
     });
   }

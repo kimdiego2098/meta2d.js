@@ -34,7 +34,7 @@ export function connectHttp(datasource: Datasource, callback?: (msg: any, dataso
       callback?.(data, datasource);
     })
     .catch((error) => {
-      console.error('网络错误:', error.url);
+      console.error('Network error:', error.url);
       if (error.status === 401 || error.status === 403 || error.status === 404) {
         instance.cancel = true;
         return;
@@ -70,7 +70,7 @@ export function connectHttp(datasource: Datasource, callback?: (msg: any, dataso
           callback?.(data, datasource);
         })
         .catch((error) => {
-          console.error('网络错误:', error.url);
+          console.error('Network error:', error.url);
           if (error.status === 401 || error.status === 403 || error.status === 404) {
             instance.cancel = true;
             return;
@@ -112,6 +112,6 @@ export async function getAccessToken(subscribeConfig: HttpConfig | any): Promise
     }
     return data.accessToken || data.token || data.id;
   } else {
-    console.error('获取数据订阅Access Token失败');
+    console.error('Failed to obtain data subscription access token');
   }
 }

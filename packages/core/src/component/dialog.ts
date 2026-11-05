@@ -281,7 +281,7 @@ export class Dialog {
         })
         .catch((error) => {
           if (requestId === this.loadRequestId) {
-            console.warn('加载弹窗子画布失败：', error);
+            console.warn('Failed to load dialog subcanvas:', error);
           }
         });
 

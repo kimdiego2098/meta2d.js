@@ -102,7 +102,7 @@ export class PerformanceMonitor {
     // 检查 canvas 是否已正确初始化
     const canvas = this.fpsStats.dom.querySelector('canvas')
     if (!canvas || canvas.width === 0 || canvas.height === 0) {
-      console.warn('Stats.js canvas 尚未初始化，延迟启动 FPS 监控')
+      console.warn('Stats.js canvas not initialized; deferring FPS monitoring')
       setTimeout(() => this.startFPSMonitoring(), 100)
       return
     }
