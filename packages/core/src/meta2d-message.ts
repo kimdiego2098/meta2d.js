@@ -178,13 +178,12 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   let t = probe.now();
   postView.call(this, {
     action: WorkerMessage.UpdateView,
-    data: { ...this.data, pens: [] },
+    data: { ...this.data, ...e.data.viewport, pens: [] },
     penIds: e.data.penIds,
     width: e.data.width,
     height: e.data.height,
     // calc 发出这一条的时刻（由 calc 盖章）—— 和下面 `postedAt` 一起量 calc→主线程那一截。
-    // ⚠ 注意 `data` 是**此刻**的 `this.data` 快照，不是 calc 算这一条时的视口：
-    // 第十四轮 42% 的投递视口一动没动，怀疑就出在这个时间差上（§0.5-H18 ⑥）。
+    // 图元集合与计算时视口必须成对转发，不能用主线程较新的坐标替换旧查询的坐标。
     calcSentAt: e.data.sentAt,
     // 内容变了、render 必须整屏重画（见 calc onDataChunk）
     repaint: e.data.repaint,

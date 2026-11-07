@@ -255,6 +255,8 @@ function onResize(e: MessageEvent) {
   const penIds = calcInViewPens();
   self.postMessage({
     action: WorkerMessage.UpdateView,
+    // 尺寸变化的图元集合使用本次查询坐标，主线程不能替换为后继视口。
+    viewport: { x, y, scale },
     penIds,
     imagePenIds: inViewImageIds,
     resizeId: e.data.resizeId,
@@ -400,6 +402,8 @@ function onData(e: MessageEvent) {
   const penIds = calcInViewPens();
   self.postMessage({
     action: WorkerMessage.UpdateView,
+    // 首屏集合与其计算视口一起提交，后续平移不会改变这帧的坐标含义。
+    viewport: { x, y, scale },
     penIds,
     imagePenIds: inViewImageIds,
     // 分批打开：主线程收到这条（首屏视口）才开始补后批（见 Meta2d.startProgressiveLoad）
@@ -431,6 +435,8 @@ function onDataChunk(e: MessageEvent) {
   if (touchesView) {
     self.postMessage({
       action: WorkerMessage.UpdateView,
+      // 补批触发的重绘保留本次查询视口，不与主线程新的缩放状态混用。
+      viewport: { x, y, scale },
       penIds: calcInViewPens(),
       imagePenIds: inViewImageIds,
       // 视口没动、内容多了 ⇒ render 必须整屏重画。不带它的话 render 的平移快路径判「位移为零」一笔不画
@@ -456,6 +462,8 @@ function onTranslateScale(e: MessageEvent) {
   const penIds = calcInViewPens();
   self.postMessage({
     action: WorkerMessage.UpdateView,
+    // 连续平移与缩放各自带回实际筛选坐标，背压合并后仍与图元集合成对。
+    viewport: { x, y, scale },
     penIds,
     imagePenIds: inViewImageIds,
     // 第 4.6 步（只量不改行为）：盖一个跨线程可比的时间戳，
