@@ -20,6 +20,9 @@ export function histogram(ctx: CanvasRenderingContext2D, pen: ChartPen) {
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = Math.max(1, pen.lineWidth || 1);
     values.forEach((item, index) => {
+      // 缺测不生成零柱轮廓，真实零值保留原有分组位置。
+      const raw = typeof item === 'object' && item !== null ? item.value : item;
+      if ((typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) || !Number.isFinite(Number(raw))) return;
       const valueY = rect.y + rect.height - ((getNumericValue(item) - min) / span) * rect.height;
       const y = Math.min(baseline, valueY);
       const height = Math.abs(valueY - baseline);

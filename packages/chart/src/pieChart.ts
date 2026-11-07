@@ -4,10 +4,13 @@ import { ChartPen, getColors, getItemName, getNumericValue, getSeries, parseRadi
 export function pieChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const series = getSeries(pen);
   if (!series.length) return;
+  // 扇区等待有效布局尺寸，避免缺失尺寸生成 NaN；未指定原点时按画布原点绘制。
+  const width = pen.width ?? 0, height = pen.height ?? 0;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
   const colors = getColors(pen);
-  const centerX = pen.x + pen.width / 2;
-  const centerY = pen.y + pen.height / 2;
-  const baseRadius = Math.min(pen.width, pen.height) / 2;
+  const centerX = (pen.x ?? 0) + width / 2;
+  const centerY = (pen.y ?? 0) + height / 2;
+  const baseRadius = Math.min(width, height) / 2;
   let colorIndex = 0;
   series.forEach((items, seriesIndex) => {
     const radius = pen.chartsRadius?.[seriesIndex] || [];
@@ -21,6 +24,8 @@ export function pieChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
       const value = Math.max(0, getNumericValue(item));
       const end = start + (value / total) * Math.PI * 2;
       const color = colors[colorIndex++ % colors.length];
+      // 没有面积的项不画重复标签，仍消费调色板编号以保留后续系列身份。
+      if (!value) return;
       ctx.save();
       ctx.beginPath();
       ctx.arc(centerX, centerY, outer, start, end);

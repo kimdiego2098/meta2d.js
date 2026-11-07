@@ -77,10 +77,11 @@ export function scaleCompute(option: ScaleOption): ScaleResult {
     for (let i = 0; i < magics.length * 2; i++) {
       const actual = Math.round((bounds.axisMax - bounds.axisMin) / step);
       if (actual === splitNumber) break;
-      if (actual > splitNumber && magicIndex > 0) {
-        step = magics[--magicIndex] * multiple;
-      } else if (actual < splitNumber && magicIndex < magics.length - 1) {
+      // 刻度过密时增大间隔，过疏时缩小间隔，避免范围向错误方向膨胀。
+      if (actual > splitNumber && magicIndex < magics.length - 1) {
         step = magics[++magicIndex] * multiple;
+      } else if (actual < splitNumber && magicIndex > 0) {
+        step = magics[--magicIndex] * multiple;
       } else {
         break;
       }

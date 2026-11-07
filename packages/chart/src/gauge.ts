@@ -174,7 +174,8 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   ctx.textBaseline = 'middle';
   const clockText = `${String(Math.floor(finite(pen.hourvalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.minutevalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.secondvalue, 0))).padStart(2, '0')}`;
   const valueText = `${Math.round(finite(pen.value, min) * 1000) / 1000} ${pen.unit || ''}`.trim();
-  ctx.fillText(pen.isClock ? clockText : valueText, centerX, centerY + radius * 0.55);
+  // 时钟数字向圆心收拢，给下半圈刻度留出独立文字区域。
+  ctx.fillText(pen.isClock ? clockText : valueText, centerX, centerY + radius * (pen.isClock ? 0.4 : 0.55));
   if (pen.isClock) {
     ctx.fillStyle = pen.color || '#999999';
     ctx.beginPath();

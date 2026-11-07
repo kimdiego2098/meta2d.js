@@ -23,17 +23,19 @@ function font(pen: ChartPen, axis: 'xAxis' | 'yAxis') {
 /** 绘制折线图/柱状图共用的坐标轴，并返回绘图区和刻度范围。 */
 export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: AxisRect; range: ScaleResult } {
   const scale = (pen.calculative as { scale?: number } | undefined)?.scale || 1;
+  // 原点缺省为零，尚未布局的可选尺寸不参与 undefined 算术。
+  const x = pen.x ?? 0, y = pen.y ?? 0, width = pen.width ?? 0, height = pen.height ?? 0;
   const padding = {
-    left: Math.min(50, pen.width * 0.15),
-    right: Math.min(20, pen.width * 0.05),
-    top: Math.min(20, pen.height * 0.1),
-    bottom: Math.min(35, pen.height * 0.2),
+    left: Math.min(50, width * 0.15),
+    right: Math.min(20, width * 0.05),
+    top: Math.min(20, height * 0.1),
+    bottom: Math.min(35, height * 0.2),
   };
   const rect: AxisRect = {
-    x: pen.x + padding.left,
-    y: pen.y + padding.top,
-    width: Math.max(1, pen.width - padding.left - padding.right),
-    height: Math.max(1, pen.height - padding.top - padding.bottom),
+    x: x + padding.left,
+    y: y + padding.top,
+    width: Math.max(1, width - padding.left - padding.right),
+    height: Math.max(1, height - padding.top - padding.bottom),
   };
   const basicRange = getRange(pen);
   const range = scaleCompute({
@@ -43,6 +45,16 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
     preferZero: true,
   });
   const split = range.splitNumber || 5;
+  // 自动端点使用整洁刻度；作者显式端点同时约束轴标签和所有系列的坐标映射。
+  let minimum = pen.min ?? range.min ?? basicRange.min;
+  let maximum = pen.max ?? range.max ?? basicRange.max;
+  if (maximum <= minimum) {
+    if (pen.min !== undefined) maximum = minimum + 1;
+    else minimum = maximum - 1;
+  }
+  range.min = minimum;
+  range.max = maximum;
+  range.interval = (maximum - minimum) / split;
   const yLabel = pen.yAxis?.axisLabel;
 
   ctx.save();
