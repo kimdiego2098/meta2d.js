@@ -1067,6 +1067,11 @@ export function calcImageRect(pen: Pen, image: CanvasImageSource): Rect {
   };
 }
 
+/** 文字缺测与空串才表示无内容，运行绑定的数值零和布尔假仍须进入文字层。 */
+export function hasTextContent(pen: Pen) {
+  return pen.text != null && pen.text !== '';
+}
+
 export function calcTextRect(pen: Pen) {
   const bounds = getTextLayoutBounds(pen);
   pen.textRectX = bounds.x;
@@ -1188,7 +1193,8 @@ function getTextLineItem(pen: Pen, text: string, textWidth: number, rowHeight: n
   }
 
   let y = pen.textRectY + i * rowHeight - 0.5;
-  let textHeight = pen.textHeight || pen.height;
+  // 文字边距及百分比尺寸已在布局区域换算，垂直对齐必须使用同一区域高度。
+  const textHeight = getTextLayoutHeight(pen) ?? pen.height;
   // 计算文字垂直对齐偏移量
   if (!pen.textVertical || pen.textVertical === TextVertical.Middle) {
     y += (textHeight - pen.textRectHeight) / 2;

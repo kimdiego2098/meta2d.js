@@ -1104,6 +1104,13 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     return;
   }
 
+  // 新连线的端点以 Hover Worker 实际吸附结果为准，权限校验与提交使用同一份连接身份。
+  if (!line.id) {
+    const from = line.anchors?.[0];
+    const to = line.anchors?.at(-1);
+    this.drawingLineFrom = from?.connectedPen && from.connectedAnchor ? { penId: from.connectedPen, anchorId: from.connectedAnchor } : undefined;
+    this.drawingLineTo = to?.connectedPen && to.connectedAnchor ? { penId: to.connectedPen, anchorId: to.connectedAnchor } : undefined;
+  }
   const fromPen = this.drawingLineFrom ? this.penMap.get(this.drawingLineFrom.penId) : undefined;
   const toPen = this.drawingLineTo ? this.penMap.get(this.drawingLineTo.penId) : undefined;
   // 生命周期回调传入真实起终点图元，调用方可基于连接双方决定是否允许建立连线。
@@ -1148,7 +1155,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
 
     if (!beforeChangedPens.has(pen.id)) {
       // 必须在首次修改前保留快照，撤销时才能完整恢复 connectedLines。
-      beforeChangedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
+      // 首条连线之前也记录空集合，稀疏补丁省略字段会留下已经撤销的反向引用。
+      beforeChangedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect, connectedLines: structuredClone(pen.connectedLines || []) }));
     }
     connectLine(pen, anchor, line, lineAnchor);
     changedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
@@ -1158,7 +1166,7 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     const beforeUpdateMap = new Map<string, Pen>();
     const recordBeforeUpdate = (pen: Pen) => {
       if (!beforeUpdateMap.has(pen.id)) {
-        beforeUpdateMap.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
+        beforeUpdateMap.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect, connectedLines: structuredClone(pen.connectedLines || []) }));
       }
     };
     const storedLine = this.penMap.get(line.id);

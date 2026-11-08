@@ -90,6 +90,7 @@ import {
   calcTextLines,
   getTextLayoutWidth,
   getTextLayoutHeight,
+  hasTextContent,
   isTextOverflowAllowed,
   getFont,
   TextAligns,
@@ -119,7 +120,7 @@ import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
 import { getLocalVars, getter, s8 } from './utils';
 
 import { penDefines } from './diagrams';
-import { elideDefaultAnchors } from './diagrams/base';
+import { defaultAnchorFn, elideDefaultAnchors } from './diagrams/base';
 import { baseElementDefines } from './diagrams/base/elements';
 import { initializeMeta2d } from './diagrams/initializer';
 
@@ -3503,6 +3504,8 @@ export class Meta2d extends HTMLElement {
       children: childIds,
       showChild: showChild,
     };
+    // 新组合与重开使用同一份默认锚点，首次保存不能缺少下一次加载才补出的连接位置。
+    groupPen.anchors = defaultAnchorFn(groupPen);
 
     // 层级：group 在前、成员块随后，收拢到最上层成员所在的位置（.docs/pen-layer-order.md §5.5）
     const plan = planGroup(this.penMap, groupPen, targets);
@@ -3560,7 +3563,8 @@ export class Meta2d extends HTMLElement {
       for (const childId of pen.children) {
         const childPen = this.penMap.get(childId);
         if (childPen) {
-          beforeUpdate.push(patchClone(childPen));
+          // 解组撤销必须显式恢复父级，稀疏几何快照默认不包含结构归属。
+          beforeUpdate.push(patchClone(childPen, { parentId: childPen.parentId }));
           update.push(patchClone(childPen, { parentId: undefined }));
           childPens.push(childPen);
         }
@@ -4111,13 +4115,13 @@ export class Meta2d extends HTMLElement {
       this.inputElement.style.whiteSpace = 'pre-wrap';
     }
 
-    if (pen.text) {
+    if (hasTextContent(pen)) {
       this.inputElement.style.border = '1px solid #1890ff80';
     } else {
       this.inputElement.style.border = 'none';
     }
 
-    const initialText = pen.text || '';
+    const initialText = pen.text == null ? '' : String(pen.text);
     this.inputElement.innerText = numberInput
       ? normalizeNumberInput(initialText)
       : pen.textWrap === TextWrap.Nowrap

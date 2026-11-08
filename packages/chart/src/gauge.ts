@@ -159,9 +159,13 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
     const hour = finite(pen.hourvalue, 0);
     const minute = finite(pen.minutevalue, 0);
     const second = finite(pen.secondvalue, 0);
-    drawPointer(ctx, centerX, centerY, radius * 0.5, degreeToRadian(hour * 30 - 90), pen.color || '#333');
-    drawPointer(ctx, centerX, centerY, radius * 0.7, degreeToRadian(minute * 6 - 90), pen.color || '#555');
-    drawPointer(ctx, centerX, centerY, radius * 0.8, degreeToRadian(second * 6 - 90), '#f04864');
+    // 指针按作者方案循环取色；空方案统一使用描边色，不让秒针固定色覆盖属性编辑。
+    const handColors = Array.isArray(pen.chartsColor) ? pen.chartsColor.filter(color => typeof color === 'string' && color.trim()) : [];
+    // 无色板时直接选择描边色，避免空数组取模产生无效索引。
+    const handColor = (index: number) => handColors.length ? handColors[index % handColors.length] : pen.color || '#333';
+    drawPointer(ctx, centerX, centerY, radius * 0.5, degreeToRadian(hour * 30 - 90), handColor(0));
+    drawPointer(ctx, centerX, centerY, radius * 0.7, degreeToRadian(minute * 6 - 90), handColor(1));
+    drawPointer(ctx, centerX, centerY, radius * 0.8, degreeToRadian(second * 6 - 90), handColor(2));
   } else {
     const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
     drawPointer(ctx, centerX, centerY, radius * 0.8, arc.start + arc.sweep * ((value - min) / Math.max(safeMax - min, Number.EPSILON)), pointerColor);

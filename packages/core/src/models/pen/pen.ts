@@ -195,6 +195,8 @@ export interface Pen extends Rect {
   container?: Rect; // 拖拽其他图元到当前区域，变成子图元。x,y,width,height组成，值为0-1的小数形式百分比
   children?: string[];
   showChild?: number; // 第几个子元素展示 undefined 即展示全部
+  /** 组合根显式绘制自身矩形外观；未启用时只作为结构容器。 */
+  draw?: boolean;
 
   // 下面属性仅为外部HTML Element图元使用
   isBottom?: boolean; // 是否在底层

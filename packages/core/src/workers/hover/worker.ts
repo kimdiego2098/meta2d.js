@@ -21,6 +21,7 @@ import {
   getOrthogonalPoint,
   getBoundingCPs,
   getFont,
+  hasTextContent,
   createGradient,
   calcIconRect,
   calcImageRect,
@@ -389,7 +390,7 @@ function onDragPens(e: MessageEvent) {
     draggingPens?.forEach((pen: Pen) => {
       const dx = e.data.x;
       const dy = e.data.y;
-      const shouldInitText = pen.text && pen.visible !== false && pen.textVisible !== false && !pen.textLines;
+      const shouldInitText = hasTextContent(pen) && pen.visible !== false && pen.textVisible !== false && !pen.textLines;
       const hasPosition = pen.x != undefined && pen.y != undefined;
       if (shouldInitText) {
         ctx.font = getFont(pen, data);
@@ -581,6 +582,9 @@ function onDrawingLine(e: MessageEvent) {
 
   if (hoverAnchor && e.data.point) {
     e.data.point.host = hover;
+    // 吸附几何与连接引用一并回传，主线程拾取回执延迟不能把实际锚点保存为自由端。
+    e.data.point.connectedPen = hover.id;
+    e.data.point.connectedAnchor = hoverAnchor.id;
 
     let x = hoverAnchor.x;
     let y = hoverAnchor.y;
@@ -1452,8 +1456,8 @@ function renderDraggingPens() {
   ctx.save();
 
   for (const pen of draggingPens) {
-    // Group 只是逻辑容器，主渲染不会绘制，拖拽预览也应保持一致。
-    if (pen.type === 'group') {
+    // 拖拽预览和主绘制使用相同的组合根可见合同。
+    if (pen.type === 'group' && pen.draw !== true) {
       continue;
     }
 
@@ -1502,7 +1506,7 @@ function renderDraggingPens() {
       ctx.beginPath();
       ctx.rect(pen.x, pen.y, pen.width, pen.height);
       ctx.stroke();
-    } else if (!pen.text && !pen.icon && !pen.image) {
+    } else if (!hasTextContent(pen) && !pen.icon && !pen.image) {
       ctx.fillStyle = data.unknowBackground || '#d9d9d960';
       ctx.beginPath();
       ctx.rect(pen.x, pen.y, pen.width, pen.height);
@@ -1523,7 +1527,7 @@ function renderDraggingPens() {
       renderIcon(ctx, pen);
     }
 
-    if (pen.textVisible != false && pen.text) {
+    if (pen.textVisible != false && hasTextContent(pen)) {
       renderText(ctx, pen);
     }
     translateRect(pen, 0.5, 0.5);

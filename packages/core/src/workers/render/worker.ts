@@ -28,6 +28,7 @@ import {
   getAllChildren,
   getFont,
   getRectOfPoints,
+  hasTextContent,
   GradientType,
   InteractiveType,
   isEffectiveShowChild,
@@ -394,7 +395,7 @@ function onData(e: MessageEvent) {
     maxInkPad = 0;
     data.pens.forEach((pen: Pen) => {
       // 计算文字坐标
-      pen.text && calcTextRect(pen);
+      hasTextContent(pen) && calcTextRect(pen);
 
       penMap.set(pen.id, pen);
       trackInkPad(pen);
@@ -439,7 +440,7 @@ function onData(e: MessageEvent) {
 function onDataChunk(e: MessageEvent) {
   fillDefaultAnchors(e.data.pens, e.data.defaultAnchors);
   for (const pen of e.data.pens as Pen[]) {
-    pen.text && calcTextRect(pen);
+    hasTextContent(pen) && calcTextRect(pen);
     penMap.set(pen.id, pen);
     trackInkPad(pen);
   }
@@ -597,18 +598,20 @@ function inkBox(pen: any) {
     if (tey > y1) {
       y1 = tey;
     }
-  } else if (pen.text) {
+  } else if (hasTextContent(pen)) {
+    // 数值和布尔文字使用与正式排版相同的字符串尺寸参与墨迹估算。
+    const text = String(pen.text);
     const fs = pen.fontSize ?? data.fontSize ?? 12;
     const lh = pen.lineHeight ?? data.lineHeight ?? 1.5;
     let lines = 1;
-    for (let i = 0; i < pen.text.length; i++) {
-      if (pen.text.charCodeAt(i) === 10) {
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) {
         lines++;
       }
     }
     // 每字 1.2em + letterSpacing：汉字 1em、Latin 更窄，1.2 是宁大勿小的一侧。
     const cw = fs * 1.2 + (pen.letterSpacing || 0);
-    const full = pen.text.length * cw;
+    const full = text.length * cw;
     let tw = full;
     if (pen.textWidth > 0) {
       // 设了 textWidth 才折行（service.ts 如此）⇒ 宽度被钳住，行数反过来涨。
@@ -1864,7 +1867,8 @@ function applyPatchState(d: any) {
     // 合并时不画 ⇒ 它只会让全局的 patchPens 越攒越长，删掉
 
     // 计算文字坐标
-    if (item.text || (pen.text && item.patchFlag & PatchFlag.Rect)) {
+    // 零值、布尔假和清空补丁都改变文字内容，必须同步失效旧行和墨迹范围。
+    if ('text' in item || (hasTextContent(pen) && item.patchFlag & PatchFlag.Rect)) {
       pen.textLines = undefined; // 清除文字行缓存
       pen.textBox = undefined; // 清除文字范围缓存
       calcTextRect(pen);
@@ -1875,7 +1879,7 @@ function applyPatchState(d: any) {
     penMap.set(item.id, item);
     inViewPenIds.push(item.id);
     // 计算文字坐标
-    item.text && calcTextRect(item);
+    hasTextContent(item) && calcTextRect(item);
     trackInkPad(item);
   });
 
@@ -2065,7 +2069,7 @@ function redrawTextAfterFontsReady() {
     // 首帧可能使用了回退字体，必须清理测量结果后重新计算。
     pen.textLines = undefined;
     pen.textBox = undefined;
-    pen.text && calcTextRect(pen);
+    hasTextContent(pen) && calcTextRect(pen);
     trackInkPad(pen);
     patchPens.push(pen);
   }
@@ -2377,7 +2381,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       continue;
     }
 
-    if (pen.type === 'group') {
+    // 结构组合不绘制自身，显式绘制根继续消费公共外观和文字。
+    if (pen.type === 'group' && pen.draw !== true) {
       continue;
     }
 
@@ -2552,7 +2557,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
           ctx.rect(pen.x, pen.y, pen.width, pen.height);
           ctx.fill();
         }
-      } else if (!isImagePen && !pen.text && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
+      } else if (!isImagePen && !hasTextContent(pen) && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
         // 图片加载前或加载失败时保持透明，其他未注册图元仍使用默认占位背景。
         ctx.fillStyle = data.unknowBackground || '#d9d9d960';
         ctx.beginPath();
@@ -2623,7 +2628,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       renderIcon(ctx, pen);
     }
 
-    if (pen.textVisible != false && pen.text && pen.id !== inputtingPen) {
+    if (pen.textVisible != false && hasTextContent(pen) && pen.id !== inputtingPen) {
       renderText(ctx, pen);
     }
     translateRect(pen, 0.5, 0.5);
@@ -3312,7 +3317,7 @@ function applyAnimationItem(data: any): Pen[] | undefined {
           }
         }
       }
-      if (changedProperties[id].text) {
+      if ('text' in changedProperties[id]) {
         pen.textLines = null;
         if (!pen.textRectX || !pen.textRectY) {
           calcTextRect(pen);

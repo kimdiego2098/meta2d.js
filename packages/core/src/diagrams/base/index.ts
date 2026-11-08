@@ -39,6 +39,13 @@ export const basePenDefines = [
     edgeFn: rectangleEdge,
   },
   {
+    type: 'group',
+    // 显式绘制的组件根复用矩形路径，结构组合由渲染入口排除。
+    draw: rectangle,
+    defaultAnchorFn,
+    edgeFn: rectangleEdge,
+  },
+  {
     type: 'square',
     draw: square,
     defaultAnchorFn,
