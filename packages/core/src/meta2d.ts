@@ -4402,8 +4402,10 @@ export class Meta2d extends HTMLElement {
         elem.style.transform = `rotateZ(180deg)`;
       }
     }
-    if (val.zIndex !== undefined) {
-      elem.style.zIndex = val.zIndex.toString();
+    // DOM与Canvas使用同一份原生层序；几何局部补丁没有index时读取当前图元。
+    const index = val.index ?? this.penMap.get(val.id)?.index;
+    if (index !== undefined) {
+      elem.style.zIndex = index.toString();
     }
     if (val.locked || this.options.mode === Mode.Run) {
       elem.style.userSelect = 'initial';

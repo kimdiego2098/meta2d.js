@@ -2571,10 +2571,14 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       }
     }
 
-    if (pen.progress && !isNaN(pen.progress)) {
-      let progress = pen.progress;
-      const progressMin = pen.progressMin || 0;
-      const progressMax = pen.progressMax || 1;
+    // 缺测和空白不参与比例计算；零值仍可位于带负下限的有效量程内。
+    const progressSource: unknown = pen.progress;
+    const progressValue = typeof progressSource === 'number' ? progressSource
+      : typeof progressSource === 'string' && progressSource.trim() !== '' ? Number(progressSource) : NaN;
+    if (Number.isFinite(progressValue)) {
+      let progress = progressValue;
+      const progressMin = pen.progressMin ?? 0;
+      const progressMax = pen.progressMax ?? 1;
 
       progress = (progress - progressMin) / (progressMax - progressMin);
       progress = Math.max(0, Math.min(1, progress));
