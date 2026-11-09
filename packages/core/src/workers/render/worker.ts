@@ -50,6 +50,7 @@ import {
 } from '../../models';
 import { Options } from '../../types';
 import { deepClone, pSBC } from '../../utils';
+import { getProgressRatio } from '../../utils/progress';
 import { loadIconfonts } from '../utility/iconfont';
 import { loadFontFaceCss } from '../utility/fonts';
 import { fetchImage } from '../utility/image';
@@ -379,6 +380,8 @@ async function onRegisterPen(e: MessageEvent) {
 
 function onData(e: MessageEvent) {
   const generation = ++dataGeneration;
+  // 未发送的文字测量属于上一文档，不能与新画面的首批测量合并。
+  textOutsides = {};
   penMap.clear();
   lastInActivePens = undefined;
   lastActiveBoundary = undefined;
@@ -2086,6 +2089,13 @@ function cancalAnimation() {
   }
 }
 
+/** 缓存画布隐藏时停止动图帧，恢复后复用已有位图与播放位置。 */
+export function setRenderActive(active: boolean) {
+  renderActive = active;
+  if (!active) cancalAnimation();
+  else if (!animateTimer && Object.values(gifPlayers).some(player => player.play)) animateTimer = requestAnimationFrame(animate);
+}
+
 function onCalcPenBoundary(e: MessageEvent) {
   inputtingPen = e.data.inputtingPen;
 
@@ -2571,18 +2581,9 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       }
     }
 
-    // 缺测和空白不参与比例计算；零值仍可位于带负下限的有效量程内。
-    const progressSource: unknown = pen.progress;
-    const progressValue = typeof progressSource === 'number' ? progressSource
-      : typeof progressSource === 'string' && progressSource.trim() !== '' ? Number(progressSource) : NaN;
-    if (Number.isFinite(progressValue)) {
-      let progress = progressValue;
-      const progressMin = pen.progressMin ?? 0;
-      const progressMax = pen.progressMax ?? 1;
-
-      progress = (progress - progressMin) / (progressMax - progressMin);
-      progress = Math.max(0, Math.min(1, progress));
-
+    // 比例与导出使用同一量程，空进度不创建退化渐变或非有限坐标。
+    const progress = getProgressRatio(pen);
+    if (progress > 0) {
       if (pen.progressColors && pen.progressColors.length) {
         for (const progressColor of pen.progressColors) {
           let grd = null;
@@ -2715,9 +2716,12 @@ export function renderIcon(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
 
 /** 探针：上一趟 gif 换帧的时间 */
 let lastGifTick = 0;
+/** 宿主可见性不改变作者播放配置，也不销毁可复用图元。 */
+let renderActive = true;
 
 function animate() {
-  if (destoryed) {
+  if (destoryed || !renderActive) {
+    cancalAnimation();
     return;
   }
 

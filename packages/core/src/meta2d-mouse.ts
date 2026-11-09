@@ -230,6 +230,16 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
   this.mousedown.offsetX = e.offsetX;
   this.mousedown.offsetY = e.offsetY;
 
+  // 中键只移动视口，不进入图元选择、连线或运行操作；运行页的禁止移动仍优先生效。
+  if (e.button === 1) {
+    if (this.interactionStateMachine.state === InteractionMode.None && !(this.options.mode === Mode.Run && this.data.disableTranslate)) {
+      this.interactionStateMachine.transition(InteractionMode.CanvasTranslate);
+    } else {
+      this.mousedown = undefined;
+    }
+    return;
+  }
+
   // 1. 连线中鼠标按下：新增锚点、完成连线等
   if (handleDrawingLineDown.call(this)) {
     return;
@@ -668,7 +678,7 @@ function handleDrawinglineReady(this: Meta2d): boolean {
  * 处理右键点击
  */
 function handleRightClickDown(this: Meta2d): void {
-  // 拖拽画布
+  // 等待右键松开后显示菜单，右键不承担画布平移。
   if (this.interactionStateMachine.state === InteractionMode.None) {
     this.interactionStateMachine.transition(InteractionMode.CanvasMouseRightDown);
   }
@@ -1064,10 +1074,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
       return;
 
     case InteractionMode.CanvasMouseRightDown:
-      // Run 模式下禁止平移画布
-      if (!(this.options.mode === Mode.Run && this.data.disableTranslate)) {
-        this.interactionStateMachine.transition(InteractionMode.CanvasTranslate);
-      }
+      // 右键保持菜单等待状态，移动鼠标也不能把菜单手势转换成视口拖动。
       return;
     case InteractionMode.CanvasTranslate:
     case InteractionMode.CanvasDragPens:
@@ -1294,6 +1301,15 @@ export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
   flushTranslate.call(this);
   // 同理：缩放 / 旋转攒着的最后一帧先做掉
   flushHoverMove.call(this);
+
+  // 中键松开只结束视口手势，不能向悬停图元补发鼠标操作或放置缓存图元。
+  if (this.mousedown?.button === 1) {
+    if (this.interactionStateMachine.state === InteractionMode.CanvasTranslate) {
+      this.interactionStateMachine.transition(InteractionMode.None);
+    }
+    this.mousedown = undefined;
+    return;
+  }
 
   if (this.interactionStateMachine.state === InteractionMode.CanvasMagnifier) {
     return;

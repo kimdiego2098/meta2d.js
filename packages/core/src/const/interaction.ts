@@ -39,7 +39,7 @@ export const VALID_TRANSITIONS: Record<InteractionMode, InteractionMode[]> = {
 
   [InteractionMode.DrawingPencil]: [InteractionMode.None],
 
-  [InteractionMode.CanvasMouseRightDown]: [InteractionMode.CanvasTranslate, InteractionMode.None],
+  [InteractionMode.CanvasMouseRightDown]: [InteractionMode.None],
 
   [InteractionMode.CanvasTranslate]: [InteractionMode.None],
 

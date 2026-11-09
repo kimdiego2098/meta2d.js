@@ -1063,9 +1063,10 @@ function onImageFetched(e: MessageEvent) {
 
 function onTextOutside(e: MessageEvent) {
   for (const id in e.data.textBoxs) {
-    let pen: Pen;
-    if (e.data.textBoxs[id].x) {
-      pen = penMap.get(id);
+    const pen = penMap.get(id);
+    // 图元删除后的在途测量不再拥有几何，不能留下孤立文字框或中断计算线程。
+    if (!pen) continue;
+    if (e.data.textBoxs[id].x !== undefined) {
       textBoxs[id] = e.data.textBoxs[id];
       textBoxs[id].index = pen.index;
     } else {
@@ -1075,10 +1076,6 @@ function onTextOutside(e: MessageEvent) {
 
     if (!e.data.textBoxs[id]._rect) {
       continue;
-    }
-
-    if (!pen) {
-      pen = penMap.get(id);
     }
 
     Object.assign(pen, e.data.textBoxs[id]._rect);

@@ -30,10 +30,13 @@ import {
 import { toPngFns } from '../../models/pen/handle';
 import { getPathBBox, getPathBBoxCache } from '../../workers/utility/svg';
 import { pSBC } from '../color';
+import { getProgressRatio } from '../progress';
 import { getSvgDraw } from './registry';
 
 type SvgContext = CanvasRenderingContext2D & {
   getSerializedSvg: () => string;
+  /** 转换器将重复填充写回同一节点，叠层前据此保留已绘制内容。 */
+  __currentElement: SVGElement;
   svgPath?: (path: string) => void;
 };
 
@@ -389,15 +392,10 @@ function renderSvgPath(ctx: SvgContext, meta2d: Meta2d, pen: Pen) {
   ctx.restore();
 }
 
-function renderProgress(ctx: CanvasRenderingContext2D, meta2d: Meta2d, pen: Pen) {
-  if (!pen.progress || isNaN(pen.progress)) {
-    return;
-  }
-
-  const progressMin = pen.progressMin || 0;
-  const progressMax = pen.progressMax || 1;
-  const progress = Math.max(0, Math.min(1, (pen.progress - progressMin) / (progressMax - progressMin)));
-  if (!pen.progressColors?.length) {
+/** 导出保留与在线绘制一致的零值、零上限、缺测及非法量程语义。 */
+function renderProgress(ctx: SvgContext, meta2d: Meta2d, pen: Pen) {
+  const progress = getProgressRatio(pen);
+  if (progress <= 0 || !pen.progressColors?.length) {
     return;
   }
 
@@ -418,8 +416,12 @@ function renderProgress(ctx: CanvasRenderingContext2D, meta2d: Meta2d, pen: Pen)
       gradient.addColorStop(1, color);
     }
     gradient.addColorStop(1, 'transparent');
+    // SVG转换器复用当前节点，先保留上一填充，再把无边框进度叠在其上。
+    ctx.__currentElement.before(ctx.__currentElement.cloneNode(true));
     ctx.fillStyle = gradient;
     ctx.fill();
+    ctx.__currentElement.setAttribute('stroke', 'none');
+    ctx.__currentElement.querySelectorAll('[stroke]').forEach((element) => element.setAttribute('stroke', 'none'));
   }
 }
 
