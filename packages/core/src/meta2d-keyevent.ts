@@ -497,6 +497,8 @@ function exitDrawlineMode(this: Meta2d) {
 }
 
 function esc(this: Meta2d, e: KeyboardEvent) {
+  // 即使Worker已经交付待校验的连线，取消也永久终止本次提交资格。
+  this.drawingSession++;
   if (this.editingAnchor) {
     this.toggleAnchorEdit(false);
     return;
@@ -507,7 +509,7 @@ function esc(this: Meta2d, e: KeyboardEvent) {
     this.interactionStateMachine.state === InteractionMode.DrawingLine ||
     this.interactionStateMachine.state === InteractionMode.DrawingLineReady
   ) {
-    this.hoverWorker.postMessage({ action: WorkerMessage.Esc });
+    this.hoverWorker.postMessage({ action: WorkerMessage.Esc, drawingSession: this.drawingSession });
     this.interactionStateMachine.state = InteractionMode.None;
     // 取消临时连线时只清理连接引用，已经落地并记录历史的动态锚点仍然保留。
     this.drawingLineFrom = undefined;
@@ -562,7 +564,7 @@ function esc(this: Meta2d, e: KeyboardEvent) {
     this.dragStart = undefined;
   }, 200);
 
-  this.hoverWorker.postMessage({ action: WorkerMessage.Esc });
+  this.hoverWorker.postMessage({ action: WorkerMessage.Esc, drawingSession: this.drawingSession });
   this.clearActive();
 }
 

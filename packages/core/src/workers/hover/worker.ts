@@ -70,6 +70,8 @@ let selectRect: Rect;
 
 let draggingPens: Pen[];
 let drawingLine: Pen;
+/** 完成和回滚携带主线程建立的绘制身份，迟到消息不能接管新的交互。 */
+let drawingSession = 0;
 /**
  * 画线过程中用户**点过**的点（起点 + 每次落下的拐点），与 drawingLine.anchors 分开记：
  * 正交线会在两次点击之间自动补拐点，切换线型时要按这份原始点重算，切回去才能还原（见 onSwitchDrawingLineType）。
@@ -141,6 +143,7 @@ const workerFns: { [key: number]: Function } = {
 };
 
 self.onmessage = (e: MessageEvent) => {
+  if (Object.hasOwn(e.data, 'drawingSession')) drawingSession = e.data.drawingSession;
   if (probe.on) {
     const t = probe.now();
     workerFns[e.data.action](e);
@@ -670,6 +673,7 @@ function onDrawingLine(e: MessageEvent) {
     onEsc(e);
     self.postMessage({
       action: WorkerMessage.DrawingLine,
+      drawingSession,
     });
     return;
   }
@@ -766,6 +770,7 @@ function onDrawingLine(e: MessageEvent) {
       Object.assign(activeLine, rect);
       self.postMessage({
         action: WorkerMessage.DrawingLine,
+        drawingSession,
         pen: activeLine,
         texts: lineTexts,
         dragAnchorType,
@@ -1024,6 +1029,7 @@ function onDragLineAnchor(e: MessageEvent) {
     Object.assign(activeLine, rect);
     self.postMessage({
       action: WorkerMessage.DrawingLine,
+      drawingSession,
       pen: activeLine,
       texts: lineTexts,
       dragAnchorType,
@@ -1084,6 +1090,7 @@ function onDragLineAnchorCp1(e: MessageEvent) {
     Object.assign(activeLine, rect);
     self.postMessage({
       action: WorkerMessage.DrawingLine,
+      drawingSession,
       pen: activeLine,
     });
 
@@ -1134,6 +1141,7 @@ function onDragLineAnchorCp2(e: MessageEvent) {
     Object.assign(activeLine, rect);
     self.postMessage({
       action: WorkerMessage.DrawingLine,
+      drawingSession,
       pen: activeLine,
     });
 
@@ -1207,6 +1215,7 @@ function onDrawingPencil(e: MessageEvent) {
       Object.assign(activeLine, rect);
       self.postMessage({
         action: WorkerMessage.DrawingLine,
+        drawingSession,
         pen: activeLine,
       });
     }
@@ -2041,6 +2050,7 @@ function onEsc(e: MessageEvent) {
 
     self.postMessage({
       action: WorkerMessage.DrawingLine,
+      drawingSession,
       pen: activeLine,
       rollback: true,
     });

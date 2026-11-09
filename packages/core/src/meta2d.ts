@@ -324,6 +324,8 @@ export class Meta2d extends HTMLElement {
   lineType = 'curve';
   /** 当前正在创建或重连的连线类型，避免已有连线被全局 lineType 覆盖。 */
   drawingLineType?: string;
+  /** 绘制会话跨线程单调递增，已取消操作的异步校验不能写入后继草稿或文档。 */
+  drawingSession = 0;
   /** 画线过程中空格切换前的操作线型；一条线结束时清理（见 meta2d-keyevent restoreDrawingLineType） */
   drawingLineTypeBefore?: string;
   /** 按 O 进入正交连线模式前的 lineType；退出连线模式时还原 */
@@ -1219,6 +1221,7 @@ export class Meta2d extends HTMLElement {
   };
 
   open(data?: Meta2dData) {
+    this.drawingSession++;
     // 输入中换数据：先退出输入，否则之后失焦触发的 exitTextInput 会去读已不存在的图元
     this.cancelTextInput();
     this.clearComponentElements();
@@ -4645,6 +4648,7 @@ export class Meta2d extends HTMLElement {
   }
 
   private dispose() {
+    this.drawingSession++;
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.resizeFrame && cancelAnimationFrame(this.resizeFrame);

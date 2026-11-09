@@ -1094,6 +1094,10 @@ function onTextAutoSize(this: Meta2d, e: MessageEvent) {
 
 // 连线绘画完成回调消息
 async function onDrawingLine(this: Meta2d, e: MessageEvent) {
+  if (!this.isConnected || e.data.drawingSession !== this.drawingSession) return;
+  const drawingSession = this.drawingSession, document = this.data;
+  /** 校验的成功、拒绝与异常都只归属本次操作，旧结果不能清理新的Worker草稿。 */
+  const ownsDrawing = () => this.isConnected && this.data === document && this.drawingSession === drawingSession;
   // 一条线结束（完成、点数不够被取消、被 beforeConnectLine 拒绝都走这里）⇒ 撤销画线中空格切的线型
   restoreDrawingLineType.call(this);
   const line = e.data.pen;
@@ -1114,12 +1118,18 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
   const fromPen = this.drawingLineFrom ? this.penMap.get(this.drawingLineFrom.penId) : undefined;
   const toPen = this.drawingLineTo ? this.penMap.get(this.drawingLineTo.penId) : undefined;
   // 生命周期回调传入真实起终点图元，调用方可基于连接双方决定是否允许建立连线。
-  if (!e.data.rollback && this.beforeConnectLine && !(await this.beforeConnectLine(line, fromPen, toPen))) {
-    this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, esc: true });
-    this.interactionStateMachine.state = InteractionMode.None;
-    this.drawingLineFrom = undefined;
-    this.drawingLineTo = undefined;
-    return;
+  if (!e.data.rollback && this.beforeConnectLine) {
+    let accepted: boolean;
+    try { accepted = await this.beforeConnectLine(line, fromPen, toPen); }
+    catch (error) { if (!ownsDrawing()) return; throw error; }
+    if (!ownsDrawing()) return;
+    if (!accepted) {
+      this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, drawingSession, esc: true });
+      this.interactionStateMachine.state = InteractionMode.None;
+      this.drawingLineFrom = undefined;
+      this.drawingLineTo = undefined;
+      return;
+    }
   }
 
   let add: Pen[];
