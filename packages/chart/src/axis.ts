@@ -9,6 +9,7 @@ export interface AxisRect {
   height: number;
 }
 
+/** 坐标刻度使用作者的独立轴字体，尺寸仍以画布设计单位计算。 */
 function font(pen: ChartPen, axis: 'xAxis' | 'yAxis') {
   const label = pen[axis]?.axisLabel;
   return getFont({
@@ -20,29 +21,23 @@ function font(pen: ChartPen, axis: 'xAxis' | 'yAxis') {
   });
 }
 
+/** 完整时间拆成日期与时间两行，保留毫秒和时区，不通过截断隐藏实际采样时刻。 */
+function labelLines(value: string): string[] {
+  const timestamp = /^(\d{4}-\d{2}-\d{2})[T ](.+)$/.exec(value);
+  return timestamp ? [timestamp[1], timestamp[2]] : value.split('\n');
+}
+
 /** 绘制折线图/柱状图共用的坐标轴，并返回绘图区和刻度范围。 */
 export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: AxisRect; range: ScaleResult } {
   const scale = (pen.calculative as { scale?: number } | undefined)?.scale || 1;
   // 原点缺省为零，尚未布局的可选尺寸不参与 undefined 算术。
   const x = pen.x ?? 0, y = pen.y ?? 0, width = pen.width ?? 0, height = pen.height ?? 0;
-  const padding = {
-    left: Math.min(50, width * 0.15),
-    right: Math.min(20, width * 0.05),
-    top: Math.min(20, height * 0.1),
-    bottom: Math.min(35, height * 0.2),
-  };
-  const rect: AxisRect = {
-    x: x + padding.left,
-    y: y + padding.top,
-    width: Math.max(1, width - padding.left - padding.right),
-    height: Math.max(1, height - padding.top - padding.bottom),
-  };
   const basicRange = getRange(pen);
   const range = scaleCompute({
     min: basicRange.min,
     max: basicRange.max,
     splitNumber: pen.splitNumber || 5,
-    preferZero: true,
+    preferZero: pen.type === 'histogram',
   });
   const split = range.splitNumber || 5;
   // 自动端点使用整洁刻度；作者显式端点同时约束轴标签和所有系列的坐标映射。
@@ -56,8 +51,30 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   range.max = maximum;
   range.interval = (maximum - minimum) / split;
   const yLabel = pen.yAxis?.axisLabel;
-
+  const labels = (pen.xAxisData || []).map(labelLines);
+  const xLabel = pen.xAxis?.axisLabel;
+  const xFontSize = xLabel?.fontSize || pen.fontSize || 12;
+  const yFontSize = yLabel?.fontSize || pen.fontSize || 12;
+  const xLineHeight = Math.max(xFontSize, xFontSize * (xLabel?.lineHeight || pen.lineHeight || 1.2));
+  const lineCount = Math.max(1, ...labels.map(lines => lines.length));
+  // 先测完整纵轴文字，再分配绘图区；负号与大数不能伸到图元之外。
+  const ticks = Array.from({ length: split + 1 }, (_, index) => String(Number((maximum - index * range.interval!).toPrecision(12))));
   ctx.save();
+  ctx.font = font(pen, 'yAxis');
+  const labelWidth = Math.max(0, ...ticks.map(value => ctx.measureText(value).width));
+  const padding = {
+    left: Math.max(Math.min(50, width * 0.15), labelWidth + 10 * scale),
+    right: Math.min(20, width * 0.05),
+    top: Math.max(Math.min(20, height * 0.1), yFontSize / 2),
+    bottom: Math.max(Math.min(35, height * 0.2), 8 * scale + lineCount * xLineHeight),
+  };
+  const rect: AxisRect = {
+    x: x + padding.left,
+    y: y + padding.top,
+    width: Math.max(1, width - padding.left - padding.right),
+    height: Math.max(1, height - padding.top - padding.bottom),
+  };
+
   ctx.lineWidth = 1 * scale;
   ctx.strokeStyle = pen.yAxis?.lineStyle?.color || '#E9E9E9';
   ctx.fillStyle = yLabel?.fontColor || pen.color || '#BFBFBF';
@@ -66,8 +83,7 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   ctx.textBaseline = 'middle';
   for (let i = 0; i <= split; i++) {
     const y = rect.y + (i * rect.height) / split;
-    const value = (range.max || 0) - i * (range.interval || 0);
-    ctx.fillText(String(Math.round(value * 1000) / 1000), rect.x - 10 * scale, y);
+    ctx.fillText(ticks[i], rect.x - 10 * scale, y);
     if (i < split) {
       ctx.save();
       ctx.globalAlpha = 0.8;
@@ -88,15 +104,20 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   ctx.lineTo(rect.x + rect.width, rect.y + rect.height);
   ctx.stroke();
 
-  const labels = pen.xAxisData || [];
   const count = Math.max(labels.length, getSeries(pen).reduce((max, series) => Math.max(max, series.length), 0), 1);
   ctx.font = font(pen, 'xAxis');
   ctx.fillStyle = pen.xAxis?.axisLabel?.fontColor || pen.color || '#BFBFBF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  labels.forEach((label, index) => {
-    const x = rect.x + ((index + 0.5) * rect.width) / count;
-    ctx.fillText(label, x, rect.y + rect.height + 10 * scale);
+  let previousRight = x - 8 * scale;
+  labels.forEach((lines, index) => {
+    const center = rect.x + ((index + 0.5) * rect.width) / count;
+    // 保留原采样索引，只稀疏绘制不相交的文字，不改变系列点位或作者标签。
+    if (center < previousRight + 8 * scale) return;
+    const half = Math.max(0, ...lines.map(line => ctx.measureText(line).width)) / 2;
+    if (center - half < x || center + half > x + width || center - half < previousRight + 8 * scale) return;
+    for (let line = 0; line < lines.length; line++) ctx.fillText(lines[line], center, rect.y + rect.height + 8 * scale + line * xLineHeight);
+    previousRight = center + half;
   });
   ctx.restore();
   return { rect, range };

@@ -73,10 +73,17 @@ export function getColors(pen: ChartPen): string[] {
   return pen.chartsColor?.length ? pen.chartsColor : defaultColors;
 }
 
-export function getNumericValue(value: ChartValue): number {
-  const raw = typeof value === 'object' && value !== null ? value.value : value;
+/** 缺测与非法采样保持缺失身份，数值零和完整数值字符串仍是有效采样。 */
+export function getFiniteNumericValue(value: unknown): number | undefined {
+  const raw = typeof value === 'object' && value !== null ? Reflect.get(value, 'value') : value;
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return undefined;
   const result = Number(raw);
-  return Number.isFinite(result) ? result : 0;
+  return Number.isFinite(result) ? result : undefined;
+}
+
+/** 饼图等累计值消费者把无贡献项计为零，坐标与热力图使用上面的缺测合同。 */
+export function getNumericValue(value: ChartValue): number {
+  return getFiniteNumericValue(value) ?? 0;
 }
 
 export function getItemName(value: ChartValue, index: number): string {
@@ -94,10 +101,12 @@ export function getSeries(pen: ChartPen): ChartSeries[] {
   return Array.isArray(first) ? (pen.data as ChartSeries[]) : [pen.data as ChartSeries];
 }
 
+/** 柱图自动量程包含零基线，折线按有效采样取范围，作者显式端点保持优先。 */
 export function getRange(pen: ChartPen) {
-  const values = getSeries(pen).flat().map(getNumericValue).filter(Number.isFinite);
-  const min = pen.min ?? (values.length ? Math.min(0, ...values) : 0);
-  const max = pen.max ?? (values.length ? Math.max(1, ...values) : 1);
+  const values = getSeries(pen).flat().map(getFiniteNumericValue).filter((value): value is number => value !== undefined);
+  const includeZero = pen.type === 'histogram';
+  const min = pen.min ?? (values.length ? Math.min(...values, ...(includeZero ? [0] : [])) : 0);
+  const max = pen.max ?? (values.length ? Math.max(...values, ...(includeZero ? [0] : [])) : 1);
   return { min, max: max === min ? min + 1 : max };
 }
 

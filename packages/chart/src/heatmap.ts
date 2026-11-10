@@ -1,14 +1,14 @@
 import type { Pen } from '@meta2d/core';
-import { ChartPen, ChartValue, getColors, getNumericValue } from './common';
+import { ChartPen, getColors, getFiniteNumericValue } from './common';
 
 interface HeatmapCache {
   width: number;
   height: number;
-  dataRef: ChartPen['data'];
-  colorsRef: ChartPen['chartsColor'];
-  /** 数据、配色、min/max 的内容指纹；跨 Worker 传递后引用会变，但内容不变时仍可命中 */
+  /** 数据、配色、量程与平滑模式共同确定像素；原位补丁也必须重新核对内容。 */
   signature: number;
   canvas?: OffscreenCanvas;
+  /** 无离屏能力时保存相同平滑像素，重绘只投影当前坐标。 */
+  pixels?: ImageData;
   rows?: number[][];
   columnCount?: number;
 }
@@ -18,34 +18,26 @@ const heatmapCaches = new Map<string, HeatmapCache>();
 // 拖入画布前的预览图元没有 id，坐标又逐帧变化，统一占用一个槽位，避免每帧新建缓存导致内存暴涨。
 const NO_ID_KEY = '__heatmap_no_id__';
 
+/** 正式热力绘制按内容复用位图，坐标变化继续走已有局部重绘。 */
 export function heatmap(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const width = Math.max(1, Math.floor(pen.width) || 1);
   const height = Math.max(1, Math.floor(pen.height) || 1);
   const key = pen.id || NO_ID_KEY;
   let cache = heatmapCaches.get(key);
 
-  if (cache && cache.width === width && cache.height === height) {
-    // 引用相同直接命中；引用不同（postMessage 结构化克隆后每帧都是新对象）再比内容指纹，
-    // 指纹只做一次线性扫描，远小于逐像素双三次插值的开销。
-    if (cache.dataRef === pen.data && cache.colorsRef === pen.chartsColor) {
-      drawCache(ctx, pen, cache);
-      return;
-    }
-    if (cache.signature === getSignature(pen)) {
-      cache.dataRef = pen.data;
-      cache.colorsRef = pen.chartsColor;
-      drawCache(ctx, pen, cache);
-      return;
-    }
+  const signature = getSignature(pen);
+  if (cache && cache.width === width && cache.height === height && cache.signature === signature) {
+    drawCache(ctx, pen, cache);
+    return;
   }
 
   const rows = normalizeRows(pen.data);
   const columnCount = Math.max(0, ...rows.map((row) => row.length));
-  if (!rows.length || !columnCount) {
+  if (!rows.length || !columnCount || !rows.some(row => row.some(Number.isFinite))) {
     heatmapCaches.delete(key);
     return;
   }
-  cache = createCache(rows, pen, width, height, columnCount);
+  cache = createCache(rows, pen, width, height, columnCount, signature);
   heatmapCaches.set(key, cache);
   drawCache(ctx, pen, cache);
 }
@@ -55,40 +47,54 @@ export function destroyHeatmap(this: unknown, pen: Pen) {
   if (pen.id) heatmapCaches.delete(pen.id);
 }
 
+/** 缓存只保存本图元生成的像素，绘制仍遵循当前变换与裁剪。 */
 function drawCache(ctx: CanvasRenderingContext2D, pen: ChartPen, cache: HeatmapCache) {
   if (cache.canvas) {
     // drawImage 受变换和裁剪区约束，目标尺寸按图元真实宽高铺满，局部重绘时不会越界留痕。
     ctx.drawImage(cache.canvas, pen.x, pen.y, pen.width, pen.height);
+  } else if (cache.pixels) {
+    drawPixels(ctx, pen, cache.pixels);
   } else if (cache.rows && cache.columnCount) {
     // 无 OffscreenCanvas 时不能用 putImageData：它无视变换与裁剪，会画到错误位置且无法被局部重绘擦除。
     drawCells(ctx, pen, cache.rows, cache.columnCount);
   }
 }
 
+/** 一维数据作为单行，空行仍保留原始纵坐标。 */
 function getRows(data: ChartPen['data']): unknown[][] {
   if (!Array.isArray(data) || !data.length) return [];
   const source = Array.isArray(data[0]) ? (data as unknown[]) : [data];
   return source.filter(Array.isArray) as unknown[][];
 }
 
+/** 缺测使用非有限标记保留位置，绝不转换成有效零采样。 */
 function normalizeRows(data: ChartPen['data']): number[][] {
-  return getRows(data).map((row) => row.map((value) => getNumericValue(value as ChartValue)));
+  return getRows(data).map((row) => row.map((value) => getFiniteNumericValue(value) ?? Number.NaN));
 }
 
-/** 对影响像素结果的全部输入（数据、配色、min/max）做 FNV-1a 哈希，单次线性扫描且不分配新数组。 */
+/** 同步指纹复用八字节视图，完整双精度位模式避免大整数和微小小数被截断碰撞。 */
+const signatureNumber = new DataView(new ArrayBuffer(8));
+
+/** 对影响像素结果的全部输入做FNV-1a哈希，区分缺测、显式零与自动量程。 */
 function getSignature(pen: ChartPen): number {
   let hash = 2166136261;
+  /** 有序混入完整输入，矩阵行界不能与相邻数据合并。 */
   const mix = (value: number) => {
     hash = Math.imul(hash ^ (value | 0), 16777619);
   };
+  /** 非有限值统一为缺测，有限值按两个完整字保存当前数值身份。 */
   const mixNumber = (value: number) => {
-    // 整数部分与小数部分分开混入，避免 1.5 与 1.7 这类值碰撞。
-    mix(value);
-    mix((value % 1) * 1e9);
+    mix(Number.isFinite(value) ? 1 : 0);
+    if (!Number.isFinite(value)) return;
+    signatureNumber.setFloat64(0, value);
+    mix(signatureNumber.getUint32(0));
+    mix(signatureNumber.getUint32(4));
   };
-  for (const row of getRows(pen.data)) {
+  const rows = getRows(pen.data);
+  mix(rows.length);
+  for (const row of rows) {
     mix(row.length);
-    for (const value of row) mixNumber(getNumericValue(value as ChartValue));
+    for (const value of row) mixNumber(getFiniteNumericValue(value) ?? Number.NaN);
   }
   for (const color of getColors(pen)) {
     const text = String(color);
@@ -97,9 +103,11 @@ function getSignature(pen: ChartPen): number {
   }
   mixNumber(Number.isFinite(pen.min) ? (pen.min as number) : NaN);
   mixNumber(Number.isFinite(pen.max) ? (pen.max as number) : NaN);
+  mix(pen.smooth ? 1 : 0);
   return hash >>> 0;
 }
 
+/** 自动量程只统计有效单元，缺测不压低最小值。 */
 function getRange(rows: number[][], pen: ChartPen): { min: number; max: number } {
   let dataMin = Infinity;
   let dataMax = -Infinity;
@@ -114,8 +122,9 @@ function getRange(rows: number[][], pen: ChartPen): { min: number; max: number }
   return { min, max };
 }
 
-function createCache(rows: number[][], pen: ChartPen, width: number, height: number, columnCount: number): HeatmapCache {
-  const base = { width, height, dataRef: pen.data, colorsRef: pen.chartsColor, signature: getSignature(pen) };
+/** 位图与无离屏分支共用当前输入签名，不重复遍历矩阵生成指纹。 */
+function createCache(rows: number[][], pen: ChartPen, width: number, height: number, columnCount: number, signature: number): HeatmapCache {
+  const base = { width, height, signature };
   if (typeof OffscreenCanvas !== 'undefined') {
     const canvas = new OffscreenCanvas(width, height);
     const canvasContext = canvas.getContext('2d');
@@ -124,7 +133,33 @@ function createCache(rows: number[][], pen: ChartPen, width: number, height: num
       return { ...base, canvas };
     }
   }
-  return { ...base, rows, columnCount };
+  return pen.smooth
+    ? { ...base, pixels: createImageData(rows, pen, width, height, columnCount) }
+    : { ...base, rows, columnCount };
+}
+
+/** 合并同色水平像素段；矩形绘制服从宿主变换和裁剪，透明单元不触碰画布。 */
+function drawPixels(ctx: CanvasRenderingContext2D, pen: ChartPen, image: ImageData) {
+  const pixelWidth = pen.width / image.width;
+  const pixelHeight = pen.height / image.height;
+  const data = image.data;
+  ctx.save();
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width;) {
+      const offset = (y * image.width + x) * 4;
+      if (!data[offset + 3]) { x++; continue; }
+      let end = x + 1;
+      while (end < image.width) {
+        const next = (y * image.width + end) * 4;
+        if (data[next] !== data[offset] || data[next + 1] !== data[offset + 1] || data[next + 2] !== data[offset + 2] || data[next + 3] !== data[offset + 3]) break;
+        end++;
+      }
+      ctx.fillStyle = `rgb(${data[offset]},${data[offset + 1]},${data[offset + 2]})`;
+      ctx.fillRect(pen.x + x * pixelWidth, pen.y + y * pixelHeight, (end - x) * pixelWidth, pixelHeight);
+      x = end;
+    }
+  }
+  ctx.restore();
 }
 
 /**
@@ -139,30 +174,43 @@ function createImageData(rows: number[][], pen: ChartPen, width: number, height:
   const image = typeof ImageData !== 'undefined' ? new ImageData(width, height) : ({ width, height, data: new Uint8ClampedArray(width * height * 4) } as ImageData);
   const rowCount = rows.length;
 
-  // 第一步：每行沿 x 插值，参差行缺失的单元按 0 处理（与原实现一致）。
-  const xTaps = createTaps(width, columnCount);
-  const horizontal = new Float64Array(rowCount * width);
-  for (let row = 0; row < rowCount; row++) {
-    const source = rows[row];
-    for (let px = 0; px < width; px++) {
-      let sum = 0;
-      for (let k = 0; k < 4; k++) {
-        const tap = px * 4 + k;
-        sum += (source[xTaps.indexes[tap]] || 0) * xTaps.weights[tap];
+  // 平滑仍使用可分离双三次计算；缺测邻居不参与权重，不把间隙填成零值。
+  let horizontal: Float64Array | undefined;
+  if (pen.smooth) {
+    const xTaps = createTaps(width, columnCount);
+    horizontal = new Float64Array(rowCount * width);
+    for (let row = 0; row < rowCount; row++) {
+      const source = rows[row];
+      for (let px = 0; px < width; px++) {
+        let sum = 0, weight = 0;
+        for (let k = 0; k < 4; k++) {
+          const tap = px * 4 + k, value = source[xTaps.indexes[tap]];
+          if (!Number.isFinite(value)) continue;
+          sum += value * xTaps.weights[tap];
+          weight += xTaps.weights[tap];
+        }
+        horizontal[row * width + px] = Math.abs(weight) > Number.EPSILON ? sum / weight : Number.NaN;
       }
-      horizontal[row * width + px] = sum;
     }
   }
 
-  // 第二步：沿 y 插值并查表着色。
-  const yTaps = createTaps(height, rowCount);
+  // 缺测所属单元始终透明；离散模式直接采样，只有平滑模式分配纵向权重。
+  const yTaps = horizontal ? createTaps(height, rowCount) : undefined;
   const data = image.data;
   for (let py = 0; py < height; py++) {
+    const row = rows[Math.min(rowCount - 1, Math.floor(py * rowCount / height))];
     for (let px = 0; px < width; px++) {
-      let value = 0;
-      for (let k = 0; k < 4; k++) {
-        const tap = py * 4 + k;
-        value += horizontal[yTaps.indexes[tap] * width + px] * yTaps.weights[tap];
+      let value = row[Math.min(columnCount - 1, Math.floor(px * columnCount / width))];
+      if (!Number.isFinite(value)) continue;
+      if (horizontal && yTaps) {
+        let sum = 0, weight = 0;
+        for (let k = 0; k < 4; k++) {
+          const tap = py * 4 + k, sample = horizontal[yTaps.indexes[tap] * width + px];
+          if (!Number.isFinite(sample)) continue;
+          sum += sample * yTaps.weights[tap];
+          weight += yTaps.weights[tap];
+        }
+        if (Math.abs(weight) > Number.EPSILON) value = sum / weight;
       }
       value = Math.min(max, Math.max(min, value));
       const percent = span === 0 ? 0 : (value - min) / span;
@@ -194,6 +242,7 @@ function createTaps(size: number, count: number): { indexes: Int32Array; weights
   return { indexes, weights };
 }
 
+/** 双三次权重保留原来的局部插值曲线。 */
 function cubic(value: number, coefficient = -0.5): number {
   const absolute = Math.abs(value);
   if (absolute <= 1) return (coefficient + 2) * absolute ** 3 - (coefficient + 3) * absolute ** 2 + 1;
@@ -210,11 +259,12 @@ function drawCells(ctx: CanvasRenderingContext2D, pen: ChartPen, rows: number[][
   ctx.save();
   rows.forEach((row, rowIndex) => {
     for (let col = 0; col < columnCount; col++) {
-      const value = row[col] || 0;
+      const value = row[col];
+      if (!Number.isFinite(value)) continue;
       const [r, g, b] = interpolatePalette(colors, max === min ? 0 : (value - min) / (max - min));
       ctx.fillStyle = `rgb(${r},${g},${b})`;
-      // 宽高 +0.5 覆盖相邻单元间的抗锯齿缝隙。
-      ctx.fillRect(pen.x + col * cellWidth, pen.y + rowIndex * cellHeight, cellWidth + 0.5, cellHeight + 0.5);
+      // 不向邻格扩张，缺测透明区和图元边界必须保持准确。
+      ctx.fillRect(pen.x + col * cellWidth, pen.y + rowIndex * cellHeight, cellWidth, cellHeight);
     }
   });
   ctx.restore();

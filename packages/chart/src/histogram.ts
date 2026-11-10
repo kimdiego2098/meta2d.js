@@ -28,7 +28,7 @@ export function histogram(ctx: CanvasRenderingContext2D, pen: ChartPen) {
       const height = Math.abs(valueY - baseline);
       const x = rect.x + index * groupWidth + groupWidth * 0.1 + seriesIndex * barWidth;
       ctx.beginPath();
-      ctx.rect(x, y, Math.max(1, barWidth - 1), Math.max(0, height - 1));
+      ctx.rect(x, y, Math.max(1, barWidth - 1), height);
       ctx.fill();
       ctx.stroke();
     });
