@@ -1154,7 +1154,9 @@ export function calcTextLines(ctx: CanvasRenderingContext2D | OffscreenCanvasRen
   }
 
   if (textWidth > 0 && textHeight > 0) {
-    const calcRows = Math.floor(textHeight / rowHeight);
+    // 仅补偿行高换算的浮点舍入，恰好容纳的末行不能因缩放误差被省略。
+    const rowRatio = textHeight / rowHeight;
+    const calcRows = Math.floor(rowRatio + Math.max(1, Math.abs(rowRatio)) * Number.EPSILON * 4);
     const maxRows = calcRows > 1 ? calcRows : 1;
     if (pen.ellipsis !== false && wrapLines.length > maxRows) {
       wrapLines = wrapLines.slice(0, maxRows);

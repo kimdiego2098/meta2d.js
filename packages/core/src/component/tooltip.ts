@@ -182,6 +182,32 @@ export class Tooltip {
     }
   }
 
+  /** 提示使用画布与外层滚动容器的可见交集，跨越Shadow宿主时仍保持画布局部坐标。 */
+  private visibleBounds() {
+    const host = this.meta2d.topElement, origin = host.getBoundingClientRect();
+    const scaleX = host.clientWidth > 0 ? origin.width / host.clientWidth || 1 : 1;
+    const scaleY = host.clientHeight > 0 ? origin.height / host.clientHeight || 1 : 1;
+    const bounds = { left: 0, top: 0, right: host.clientWidth, bottom: host.clientHeight };
+    let element: HTMLElement | undefined = host;
+    while (element) {
+      const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        if (/^(auto|scroll|hidden|clip)$/.test(style.overflowX || style.overflow)) {
+          bounds.left = Math.max(bounds.left, (rect.left + element.clientLeft - origin.left) / scaleX);
+          bounds.right = Math.min(bounds.right, (rect.left + element.clientLeft + element.clientWidth - origin.left) / scaleX);
+        }
+        if (/^(auto|scroll|hidden|clip)$/.test(style.overflowY || style.overflow)) {
+          bounds.top = Math.max(bounds.top, (rect.top + element.clientTop - origin.top) / scaleY);
+          bounds.bottom = Math.min(bounds.bottom, (rect.top + element.clientTop + element.clientHeight - origin.top) / scaleY);
+        }
+      }
+      const root = element.getRootNode();
+      element = element.parentElement || (root instanceof ShadowRoot ? root.host as HTMLElement : undefined);
+    }
+    return bounds;
+  }
+
+  /** 每次从作者几何重算并收束，平移后的旧浮层位置不能累积成下一次偏移。 */
   readonly reposition = () => {
     if (this.box.hidden) return;
     const pen = this.meta2d.penMap.get(this.currentId);
@@ -190,13 +216,21 @@ export class Tooltip {
     const line = pen.category === PenCategory.Line;
     const left = x + (line ? this.position?.x ?? pen.x : pen.x + pen.width / 2) * scale;
     const top = y + (line ? this.position?.y ?? pen.y : pen.y) * scale;
+    const bounds = this.visibleBounds(), width = bounds.right - bounds.left, availableHeight = bounds.bottom - bounds.top;
+    if (width <= 0 || availableHeight <= 0) { this.box.style.visibility = 'hidden'; return; }
+    this.box.style.visibility = '';
+    this.box.style.maxWidth = `${width}px`;
+    this.box.style.maxHeight = `${availableHeight}px`;
+    this.text.style.maxWidth = `${Math.min(320, width)}px`;
+    this.text.style.maxHeight = `${Math.max(0, Math.min(400, availableHeight - 16))}px`;
+    this.text.style.minHeight = `${Math.max(0, Math.min(30, availableHeight - 16))}px`;
     const height = this.box.offsetHeight;
-    const below = top < height;
+    const below = top - bounds.top < height;
     this.box.classList.toggle('below', below);
-    const width = this.meta2d.topElement.clientWidth;
-    const boxLeft = Math.max(0, Math.min(left - this.box.offsetWidth / 2, width - this.box.offsetWidth));
+    const boxLeft = Math.max(bounds.left, Math.min(left - this.box.offsetWidth / 2, bounds.right - this.box.offsetWidth));
     this.box.style.left = `${boxLeft}px`;
-    this.box.style.top = `${below ? top + (line ? 0 : pen.height * scale) : top - height}px`;
+    const preferredTop = below ? top + (line ? 0 : pen.height * scale) : top - height;
+    this.box.style.top = `${Math.max(bounds.top, Math.min(preferredTop, bounds.bottom - height))}px`;
     this.arrow.style.left = `${Math.max(10, Math.min(left - boxLeft, this.box.offsetWidth - 10))}px`;
   };
 
