@@ -156,6 +156,9 @@ const ProgressiveInflight = 2;
 /** calc 的首屏回话等不到时，过多久照样开始补后批（ms） */
 const ProgressiveStartTimeout = 1500;
 
+/** 连线路径和固定边距共同决定外框，样式变更也必须同步拾取网格与局部重绘区域。 */
+const LineBoundsProps = ['lineWidth', 'fromArrow', 'toArrow', 'fromArrowSize', 'toArrowSize', 'lineSmooth', 'type', 'close'];
+
 /**
  * setValue 队列的差量条目（见 Meta2d.valsToPens 的 partial）。
  * 动几何时要带上 calc 维护网格 / 算脏区用的整套几何：取 patchClone 那组字段里**有值的** ——
@@ -2957,11 +2960,16 @@ export class Meta2d extends HTMLElement {
           break;
         }
       }
+      const lineBoundsChanged = pen.category === PenCategory.Line && val &&
+        LineBoundsProps.some((key) => Object.hasOwn(val, key) && val[key] !== pen[key]);
+      if (lineBoundsChanged) {
+        patchFlag |= PatchFlag.Rect;
+      }
       if (val && (val as any).index != undefined) {
         patchFlag |= PatchFlag.Index;
       }
 
-      // 在 locked 把 patchFlag 改写成 Lock 之前记下：差量条目的格式看的是「几何改没改」
+      // 差量条目的格式由几何是否变化决定，锁定状态可以同时携带独立标记。
       const geometry = (patchFlag & PatchFlag.Rect) !== 0;
       const usePartial = !!partial && canPartialPatch(pen) && !recursiveFlipIds.has(pen.id);
       // 差量的旧值：不动几何时只要改动键的旧值（下面键循环里填）+ index（主线程判断图层是否变化）；
@@ -2993,7 +3001,7 @@ export class Meta2d extends HTMLElement {
           }
 
           if (k === 'locked') {
-            patchFlag = PatchFlag.Lock;
+            patchFlag |= PatchFlag.Lock;
           }
           continue;
         }
@@ -3009,9 +3017,8 @@ export class Meta2d extends HTMLElement {
       }
 
       if (
-        geometry &&
         pen.category === PenCategory.Line &&
-        Array.isArray(val?.anchors) &&
+        (Array.isArray(val?.anchors) || lineBoundsChanged) &&
         pen.anchors?.length >= 2
       ) {
         calcLineRect(pen);

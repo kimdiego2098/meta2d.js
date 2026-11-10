@@ -442,6 +442,9 @@ export function calcLineRect(line: Pen): Rect {
     );
   }
 
+  // 派生端点统一从外框起点和尺寸计算，线程回写与保存重开不得因浮点运算顺序产生漂移。
+  rect.ex = rect.x + rect.width;
+  rect.ey = rect.y + rect.height;
   Object.assign(line, rect);
   line.pivot = {
     x: rect.x + rect.width / 2,
