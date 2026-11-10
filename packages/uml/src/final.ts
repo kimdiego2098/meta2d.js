@@ -7,7 +7,7 @@ export function final(ctx: CanvasRenderingContext2D, pen: Pen) {
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.fillStyle = ctx.strokeStyle;
+  // 内圆消费引擎已解析的填充，边框、悬停和选中颜色各自保持所属语义。
   ctx.ellipse(x + width / 2, y + height / 2, width / 4, height / 4, 0, 0, Math.PI * 2);
   ctx.closePath();
   ctx.fill();
