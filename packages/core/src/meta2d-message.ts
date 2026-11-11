@@ -7,9 +7,6 @@ import {
   afterUpdateFns,
   BackgroundType,
   calcLineRect,
-  canTransformSelection,
-  canUsePenAnchors,
-  ControlPointType,
   connectLine,
   reconnectLine,
   dealData,
@@ -181,12 +178,14 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   let t = probe.now();
   postView.call(this, {
     action: WorkerMessage.UpdateView,
-    data: { ...this.data, ...e.data.viewport, pens: [] },
+    // vectors 只在 open / addVectors 时同步；随视口消息发送会让 render 的 viewSig 每次平移都序列化全部块定义
+    data: { ...this.data, pens: [], vectors: undefined },
     penIds: e.data.penIds,
     width: e.data.width,
     height: e.data.height,
     // calc 发出这一条的时刻（由 calc 盖章）—— 和下面 `postedAt` 一起量 calc→主线程那一截。
-    // 图元集合与计算时视口必须成对转发，不能用主线程较新的坐标替换旧查询的坐标。
+    // ⚠ 注意 `data` 是**此刻**的 `this.data` 快照，不是 calc 算这一条时的视口：
+    // 第十四轮 42% 的投递视口一动没动，怀疑就出在这个时间差上（§0.5-H18 ⑥）。
     calcSentAt: e.data.sentAt,
     // 内容变了、render 必须整屏重画（见 calc onDataChunk）
     repaint: e.data.repaint,
@@ -333,7 +332,7 @@ export async function loadImages(this: Meta2d, inViewIds: string[]) {
     try {
       imageBitmap = await loadSvgAsImageBitmap(url, item.size);
     } catch (error) {
-      console.error('Failed to download or parse SVG:', url, error);
+      console.error('下载或解析SVG错误:', url, error);
       continue;
     } finally {
       // 只清自己那一档；更大的请求已经接手的话不要清掉它
@@ -403,7 +402,7 @@ export async function loadDragImages(this: Meta2d, pens: Pen[]) {
         imageBitmap = await fetchImage(pen.image);
       }
     } catch (error) {
-      console.error('Failed to download or parse dragged image:', pen.image, error);
+      console.error('下载或解析拖拽图片错误:', pen.image, error);
       // 失败了退回原来的尺寸，下次还会再试
       hoverSizes.get(pen.image) === size && (prev ? hoverSizes.set(pen.image, prev) : hoverSizes.delete(pen.image));
       continue;
@@ -559,9 +558,6 @@ function onPick(this: Meta2d, e: MessageEvent) {
   // （只在换了图元时才算）。原来照样把 hoverBoundary 清成 undefined ⇒ hover worker 画悬停效果要求有 boundary，
   // 连线的悬停阴影刚出现就被擦掉，停在线上也不再出现。同一图元时保留原来的区域，进入事件也只在换图元时触发。
   const sameHover = !!lastHover && !!e.data.hover && e.data.hover.id === lastHover.id;
-  if (this.hoverType === HoverType.Resize || this.hoverType === HoverType.Rotate) {
-    this.topElement.style.cursor = 'default';
-  }
   this.hover = e.data.hover;
   this.hoverLinePoint = e.data.linePoint;
   this.hoverAnchor = undefined;
@@ -628,7 +624,7 @@ function onPick(this: Meta2d, e: MessageEvent) {
 
   if (this.editingAnchor) {
     this.topElement.style.cursor =
-      canUsePenAnchors(this.hover)
+      this.hover && !this.hover.locked && !this.hover.disableAnchor
         ? this.hover.category === PenCategory.Line
           ? this.hoverLinePoint
             ? 'pointer'
@@ -639,11 +635,6 @@ function onPick(this: Meta2d, e: MessageEvent) {
 }
 
 function onPickAnchor(this: Meta2d, e: MessageEvent) {
-  // 属性可能在 calc 的正向命中回包到达前已更新，旧锚点不得重新出现。
-  const penId = e.data.hover?.id ?? this.hover?.id;
-  if (e.data.anchor && (!penId || !canUsePenAnchors(this.penMap.get(penId)))) {
-    return;
-  }
   if ('topId' in e.data) {
     this.hoverTopId = e.data.topId;
   }
@@ -722,7 +713,7 @@ function onPickAnchor(this: Meta2d, e: MessageEvent) {
     this.hoverLinePoint = undefined;
     if (this.editingAnchor) {
       this.topElement.style.cursor =
-        canUsePenAnchors(this.hover)
+        this.hover && !this.hover.locked && !this.hover.disableAnchor
           ? this.hover.category === PenCategory.Line
             ? this.hoverLinePoint
               ? 'pointer'
@@ -738,21 +729,21 @@ function onPickAnchor(this: Meta2d, e: MessageEvent) {
 }
 
 function onPickSize(this: Meta2d, e: MessageEvent) {
-  if (e.data.sizePoint && this.activeBoundary && canTransformSelection(this.activePens, this.options, ControlPointType.Size)) {
+  if (e.data.sizePoint && this.activeBoundary) {
     this.hoverType = HoverType.Resize;
     this.sizeDirection = e.data.sizeDirection;
     this.topElement.style.cursor = getSizeCursor(e.data.sizeDirection, this.activeBoundary.rotate);
-  } else if (this.hoverType === HoverType.Resize) {
+  } else if (this.topElement.style.cursor !== 'default') {
     this.topElement.style.cursor = 'default';
     this.hoverType = HoverType.None;
   }
 }
 
 function onPickRotate(this: Meta2d, e: MessageEvent) {
-  if (e.data.rotatePoint && this.activeBoundary && canTransformSelection(this.activePens, this.options, ControlPointType.Rotate)) {
+  if (e.data.rotatePoint) {
     this.hoverType = HoverType.Rotate;
     this.topElement.style.cursor = getRotateCursor(e.data.rotatePoint.rotate, this.activeBoundary.rotate);
-  } else if (this.hoverType === HoverType.Rotate) {
+  } else if (this.topElement.style.cursor !== 'default') {
     this.topElement.style.cursor = 'default';
     this.hoverType = HoverType.None;
   }
@@ -902,7 +893,7 @@ function onPatch(this: Meta2d, e: MessageEvent) {
 
   const gifPens = [];
   const svgResized: string[] = [];
-  let hoverSnapshotChanged = false;
+  let hoverGeometryChanged = false;
   update?.forEach((item: Pen) => {
     const pen = this.penMap.get(item.id) || this.penMap.get(item.oldId);
     if (!pen) {
@@ -922,13 +913,13 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     }
     if (
       this.hover?.id === pen.id &&
-      (((item.patchFlag || 0) & (PatchFlag.Rect | PatchFlag.Controls)) ||
+      (((item.patchFlag || 0) & PatchFlag.Rect) ||
         (pen.category === PenCategory.Line && (item.anchors || 'lineSmooth' in item)))
     ) {
-      // 悬停快照的路径或锚点限制已失效，不能让选中层重绘旧反馈。
+      // hover 保存的是拾取时的结构化克隆。几何更新后继续使用会在 Hover 画布重绘旧路径，形成残影。
       // anchors 只对连线算几何：节点的完整补丁也会带 anchors（如表格 render 的空 setValue），
       // 误判会在按下后清空 hover，后续 mousemove 跳过图元 mouseMove 直接拖动图元。
-      hoverSnapshotChanged = true;
+      hoverGeometryChanged = true;
     }
     const activeIndex = this.activePens.findIndex((activePen) => activePen.id === pen.id);
     if (activeIndex >= 0) {
@@ -969,7 +960,7 @@ function onPatch(this: Meta2d, e: MessageEvent) {
       svgResized.push(pen.id);
     }
   });
-  if (hoverSnapshotChanged) {
+  if (hoverGeometryChanged) {
     this.hover = undefined;
     this.hoverTopId = undefined;
     this.hoverLinePoint = undefined;
@@ -977,7 +968,6 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     this.hoverBoundary = undefined;
     this.hoverType = HoverType.None;
     this.hoverCp = undefined;
-    if (this.options.anchorMode < AnchorMode.Drawline) this.topElement.style.cursor = 'default';
     this.hoverWorker.postMessage({ action: WorkerMessage.Hover, pen: undefined });
     this.renderWorker.postMessage({ action: WorkerMessage.Hover });
   }
@@ -1106,10 +1096,6 @@ function onTextAutoSize(this: Meta2d, e: MessageEvent) {
 
 // 连线绘画完成回调消息
 async function onDrawingLine(this: Meta2d, e: MessageEvent) {
-  if (!this.isConnected || e.data.drawingSession !== this.drawingSession) return;
-  const drawingSession = this.drawingSession, document = this.data;
-  /** 校验的成功、拒绝与异常都只归属本次操作，旧结果不能清理新的Worker草稿。 */
-  const ownsDrawing = () => this.isConnected && this.data === document && this.drawingSession === drawingSession;
   // 一条线结束（完成、点数不够被取消、被 beforeConnectLine 拒绝都走这里）⇒ 撤销画线中空格切的线型
   restoreDrawingLineType.call(this);
   const line = e.data.pen;
@@ -1120,28 +1106,15 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     return;
   }
 
-  // 新连线的端点以 Hover Worker 实际吸附结果为准，权限校验与提交使用同一份连接身份。
-  if (!line.id) {
-    const from = line.anchors?.[0];
-    const to = line.anchors?.at(-1);
-    this.drawingLineFrom = from?.connectedPen && from.connectedAnchor ? { penId: from.connectedPen, anchorId: from.connectedAnchor } : undefined;
-    this.drawingLineTo = to?.connectedPen && to.connectedAnchor ? { penId: to.connectedPen, anchorId: to.connectedAnchor } : undefined;
-  }
   const fromPen = this.drawingLineFrom ? this.penMap.get(this.drawingLineFrom.penId) : undefined;
   const toPen = this.drawingLineTo ? this.penMap.get(this.drawingLineTo.penId) : undefined;
   // 生命周期回调传入真实起终点图元，调用方可基于连接双方决定是否允许建立连线。
-  if (!e.data.rollback && this.beforeConnectLine) {
-    let accepted: boolean;
-    try { accepted = await this.beforeConnectLine(line, fromPen, toPen); }
-    catch (error) { if (!ownsDrawing()) return; throw error; }
-    if (!ownsDrawing()) return;
-    if (!accepted) {
-      this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, drawingSession, esc: true });
-      this.interactionStateMachine.state = InteractionMode.None;
-      this.drawingLineFrom = undefined;
-      this.drawingLineTo = undefined;
-      return;
-    }
+  if (!e.data.rollback && this.beforeConnectLine && !(await this.beforeConnectLine(line, fromPen, toPen))) {
+    this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, esc: true });
+    this.interactionStateMachine.state = InteractionMode.None;
+    this.drawingLineFrom = undefined;
+    this.drawingLineTo = undefined;
+    return;
   }
 
   let add: Pen[];
@@ -1177,8 +1150,7 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
 
     if (!beforeChangedPens.has(pen.id)) {
       // 必须在首次修改前保留快照，撤销时才能完整恢复 connectedLines。
-      // 首条连线之前也记录空集合，稀疏补丁省略字段会留下已经撤销的反向引用。
-      beforeChangedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect, connectedLines: structuredClone(pen.connectedLines || []) }));
+      beforeChangedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
     }
     connectLine(pen, anchor, line, lineAnchor);
     changedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
@@ -1188,7 +1160,7 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     const beforeUpdateMap = new Map<string, Pen>();
     const recordBeforeUpdate = (pen: Pen) => {
       if (!beforeUpdateMap.has(pen.id)) {
-        beforeUpdateMap.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect, connectedLines: structuredClone(pen.connectedLines || []) }));
+        beforeUpdateMap.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
       }
     };
     const storedLine = this.penMap.get(line.id);

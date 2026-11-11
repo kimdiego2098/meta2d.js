@@ -1,5 +1,6 @@
 import { PlayState, WorkerMessage } from '../../types';
 import { penDefines } from '../../diagrams';
+import { setVectors } from '../../models/vector/store';
 import { fillDefaultAnchors } from '../../diagrams/base';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
@@ -17,6 +18,7 @@ import {
   calcTextLines,
   calcTextRect,
   calcIconRect,
+  applyIconFont,
   calcImageRect,
   ColorType,
   createBackgroundGradient,
@@ -193,6 +195,7 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Data]: onData,
   [WorkerMessage.DataChunk]: onDataChunk,
   [WorkerMessage.AddPath]: onAddPath,
+  [WorkerMessage.AddVectors]: onAddVectors,
   [WorkerMessage.UpdateView]: onUpdateView,
   [WorkerMessage.Hover]: onHover,
   [WorkerMessage.Active]: onActive,
@@ -267,8 +270,19 @@ self.onmessage = (e: MessageEvent) => {
     action !== WorkerMessage.Destory &&
     action !== WorkerMessage.FontLoad
   ) {
-    deferredMessages.push(e);
-    return;
+    if (
+      !dataGeneration &&
+      renderCanvas &&
+      action !== WorkerMessage.Option &&
+      action !== WorkerMessage.RegisterPen
+    ) {
+      createRenderContext();
+      resetRender();
+      flushDeferredMessages();
+    } else {
+      deferredMessages.push(e);
+      return;
+    }
   }
   dispatchMessage(e);
 };
@@ -409,6 +423,7 @@ function onData(e: MessageEvent) {
 
   cancalAnimation();
 
+  setVectors(e.data.data.vectors);
   if (e.data.data.pens) {
     data = e.data.data;
     // 主线程没发的默认锚点（见 elideDefaultAnchors）
@@ -467,6 +482,10 @@ function onDataChunk(e: MessageEvent) {
     trackInkPad(pen);
   }
   self.postMessage({ action: WorkerMessage.DataChunkDone, from: 'render', loadSeq: e.data.loadSeq });
+}
+
+function onAddVectors(e: MessageEvent) {
+  setVectors(e.data.vectors);
 }
 
 function onAddPath(e: MessageEvent) {
@@ -2709,7 +2728,6 @@ export function renderImage(ctx: OffscreenCanvasRenderingContext2D, pen: Pen, im
 
 export function renderIcon(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
   const rect = calcIconRect(pen);
-  const size = pen.iconSize || Math.min(rect.width, rect.height);
 
   let fill: string;
 
@@ -2720,7 +2738,7 @@ export function renderIcon(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
   }
 
   ctx.save();
-  ctx.font = `${pen.iconWeight || 'normal'} ${size}px ${pen.iconFamily}`;
+  applyIconFont(ctx, pen, rect);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = pen.iconGradient

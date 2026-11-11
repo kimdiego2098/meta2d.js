@@ -3,7 +3,7 @@ import { getDirection, getOrthogonalPoint, rotatePoint, simplifyOrthogonalPoints
 import { ControlPointType, expandRect, getRectOfPoints, Rect, rotateRect, translateRect } from '../rect';
 import { BackgroundType, PatchFlag, PenCategory, TextAlign, TextVertical, TextWrap } from './const';
 import { Pen } from './pen';
-import { Vector2D } from '../../math';
+import { rotateVector } from '../../math';
 import { s8 } from '../../utils';
 import { Gradient } from './types';
 import { GradientType, Align } from './const';
@@ -977,12 +977,12 @@ export function resizePen(
   const dx = oldCenter.x - oldBoundaryCenter.x;
   const dy = oldCenter.y - oldBoundaryCenter.y;
 
-  const [localX, localY] = new Vector2D(dx, dy).rotate(-rad).toArray();
+  const [localX, localY] = rotateVector(dx, dy, -rad);
 
   const scaledLocalX = localX * scaleX;
   const scaledLocalY = localY * scaleY;
 
-  const [newDx, newDy] = new Vector2D(scaledLocalX, scaledLocalY).rotate(rad).toArray();
+  const [newDx, newDy] = rotateVector(scaledLocalX, scaledLocalY, rad);
 
   const newCenter = {
     x: newBoundaryCenter.x + newDx,
@@ -1005,12 +1005,12 @@ export function resizePen(
   const pivotDx = pen.pivot.x - oldBoundaryCenter.x;
   const pivotDy = pen.pivot.y - oldBoundaryCenter.y;
 
-  const [localPivotX, localPivotY] = new Vector2D(pivotDx, pivotDy).rotate(-rad).toArray();
+  const [localPivotX, localPivotY] = rotateVector(pivotDx, pivotDy, -rad);
 
   const scaledPivotX = localPivotX * scaleX;
   const scaledPivotY = localPivotY * scaleY;
 
-  const [newPivotDx, newPivotDy] = new Vector2D(scaledPivotX, scaledPivotY).rotate(rad).toArray();
+  const [newPivotDx, newPivotDy] = rotateVector(scaledPivotX, scaledPivotY, rad);
 
   pen.pivot.x = newBoundaryCenter.x + newPivotDx;
   pen.pivot.y = newBoundaryCenter.y + newPivotDy;
@@ -1085,6 +1085,33 @@ export function calcIconRect(
     ex: x + width,
     ey: y + height,
   };
+}
+
+/**
+ * 设置图标字体并返回最终字号。
+ * 未指定 iconSize 时，字号默认取图标区域宽高的较小值；
+ * 若字形本身是宽字形（步进宽度大于 1em），按图元可用宽度等比缩小字号，保证图标完整显示。
+ */
+export function applyIconFont(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  pen: Pen,
+  rect: Rect,
+): number {
+  const fontPrefix = `${pen.iconWeight || 'normal'} `;
+  const fontSuffix = `px ${pen.iconFamily}`;
+  let size = pen.iconSize || Math.min(rect.width, rect.height);
+  ctx.font = `${fontPrefix}${size}${fontSuffix}`;
+
+  if (!pen.iconSize && size > 0) {
+    const maxWidth = pen.iconWidth || pen.width;
+    const glyphWidth = ctx.measureText(pen.icon).width;
+    if (glyphWidth > maxWidth) {
+      size = (size * maxWidth) / glyphWidth;
+      ctx.font = `${fontPrefix}${size}${fontSuffix}`;
+    }
+  }
+
+  return size;
 }
 
 export function calcImageRect(pen: Pen, image: CanvasImageSource): Rect {
