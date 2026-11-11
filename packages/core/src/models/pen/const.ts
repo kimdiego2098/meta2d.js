@@ -21,7 +21,7 @@ export enum PatchFlag {
   Active = 1, // 0001
   Rect = 1 << 1, // 0010
   Index = 1 << 2, // 0100，z-index
-  Lock = 1 << 3, // 1000，锁定
+  Controls = 1 << 3, // 控制点限制变化，需刷新拾取与选中层。
 }
 
 export const PatchRectProps = ['x', 'y', 'width', 'height', 'rotate', 'scale', 'flipX', 'flipY', 'anchors'];

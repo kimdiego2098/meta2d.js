@@ -26,6 +26,8 @@ import {
   setBackground,
   setBackgrounds,
   TextDecoration,
+  transformTextRender,
+  updateTextRenderBounds,
 } from '../../models';
 import { toPngFns } from '../../models/pen/handle';
 import { getPathBBox, getPathBBoxCache } from '../../workers/utility/svg';
@@ -279,11 +281,14 @@ function renderText(ctx: CanvasRenderingContext2D, meta2d: Meta2d, pen: Pen) {
   // 必须先调用 calcTextRect 初始化 textRectX 和 textRectY，再调用 calcTextLines
   calcTextRect(pen);
   calcTextLines(ctx, pen);
+  updateTextRenderBounds(pen);
 
   if (!pen.textLines?.length) {
     ctx.restore();
     return;
   }
+
+  transformTextRender(ctx, pen);
 
   let fill: string;
   if (pen.disabled) {
@@ -426,7 +431,8 @@ function renderProgress(ctx: SvgContext, meta2d: Meta2d, pen: Pen) {
 }
 
 function renderPen(ctx: SvgContext, meta2d: Meta2d, pen: Pen, assets: SvgAssets) {
-  if (pen.type === 'group') {
+  // 显式绘制根与画布共用矩形注册器，结构组合不导出自身外观。
+  if (pen.type === 'group' && pen.draw !== true) {
     return;
   }
   if (pen.category === PenCategory.HtmlElement) {

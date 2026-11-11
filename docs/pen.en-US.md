@@ -85,7 +85,7 @@ Gradient `Gradient`: `{ type: 1 linear | 2 radial, x0, y0, r0, x1, y1, r1, color
 | keepDecimal | Decimal places for numbers |
 | textDecoration | None=0, Underline=1, LineThrough=2, with `textDecorationColor` / `textDecorationDash` |
 | textShadow / textShadowColor / textShadowBlur / textShadowOffsetX/Y | Text shadow |
-| textRotate / textFlip | Whether text follows the pen's rotation / flip |
+| textRotate / textFlip | Whether text follows the pen's rotation / flip; enabled by default. Explicit false keeps glyph orientation while the text center follows the pen. |
 | textAutoSize | Resize to fit the text after input |
 
 ## Images and icons

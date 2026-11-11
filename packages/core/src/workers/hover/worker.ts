@@ -9,6 +9,8 @@ import {
   rotateRender,
   expandRect,
   translateRect,
+  translateTextCache,
+  transformTextRender,
   getMirrorPoint,
   getDirection,
   PenCategory,
@@ -30,11 +32,12 @@ import {
   calcTextLines,
   calcTextRect,
   ControlPointType,
+  canTransformSelection,
+  canUsePenAnchors,
   setBackground,
   setBackgrounds,
   simplify,
   smoothLine,
-  getSegmentPointByPosition,
   updateMindControlPoints,
   updateConnectedLines,
   updateLineTextPosition,
@@ -423,16 +426,8 @@ function onDragPens(e: MessageEvent) {
         // translateRect 只挪锚点、不挪它们 ⇒ 预览里只有首尾（直接引用锚点的那两段）跟着走，
         // 中间的圆角全停在原地；松手后主线程重算才恢复。挪完必须清掉。
         clearLinePathCache(pen);
-        pen.textRectX += dx;
-        pen.textRectY += dy;
-        if (pen.textLines) {
-          pen.textLines.forEach((line) => {
-            line.x += dx;
-            line.y += dy;
-            line.ex += dx;
-            line.ey += dy;
-          });
-        }
+        // 文字跟随方向以实测文字框中心为枢轴，预览位移必须同步移动该缓存。
+        translateTextCache(pen, dx, dy);
       }
 
       if (pen.category === PenCategory.HtmlElement) {
@@ -453,10 +448,7 @@ function onDragPens(e: MessageEvent) {
 
       if (e.data.texts) {
         lineTexts = e.data.texts;
-        for (const text of lineTexts) {
-          const line = connectedLines.find((item) => item.id === text.parentId);
-          line && updateLineTextPosition(line, text);
-        }
+        calcConnectedLinesText();
       }
     }
   } else if (activeLine && draggingPens) {
@@ -788,6 +780,7 @@ function onDrawingLine(e: MessageEvent) {
   render();
 }
 
+/** 拖线预览共用提交时的定位算法，所有文字行与文字框必须一起平移。 */
 function calcLineText() {
   for (const text of lineTexts) {
     if (!text.textLines) {
@@ -797,22 +790,11 @@ function calcLineText() {
       text._rect = { x: text.x, y: text.y };
     }
 
-    const pt = getSegmentPointByPosition(drawingLine.anchors.slice(text.segment, text.segment + 2), text.position);
-    text.x = Math.round(pt.x - text.width / 2);
-    text.y = Math.round(pt.y - text.height / 2);
-    text.ex = text.x + text.width;
-    text.ey = text.y + text.height;
-    for (const line of text.textLines) {
-      line.x += text.x - text._rect.x;
-      line.y += text.y - text._rect.y;
-      line.ex += text.x - text._rect.x;
-      line.ey += text.y - text._rect.y;
-      text._rect.x = text.x;
-      text._rect.y = text.y;
-    }
+    updateLineTextPosition(drawingLine, text);
   }
 }
 
+/** 关联连线预览与直接拖线采用相同文字定位规则。 */
 function calcConnectedLinesText() {
   for (const text of lineTexts) {
     if (!text.textLines) {
@@ -822,19 +804,7 @@ function calcConnectedLinesText() {
       text._rect = { x: text.x, y: text.y };
     }
     const cline = connectedLines.find((item) => item.id === text.parentId);
-    const pt = getSegmentPointByPosition(cline.anchors.slice(text.segment, text.segment + 2), text.position);
-    text.x = Math.round(pt.x - text.width / 2);
-    text.y = Math.round(pt.y - text.height / 2);
-    text.ex = text.x + text.width;
-    text.ey = text.y + text.height;
-    for (const line of text.textLines) {
-      line.x += text.x - text._rect.x;
-      line.y += text.y - text._rect.y;
-      line.ex += text.x - text._rect.x;
-      line.ey += text.y - text._rect.y;
-      text._rect.x = text.x;
-      text._rect.y = text.y;
-    }
+    cline && updateLineTextPosition(cline, text);
   }
 }
 
@@ -1384,10 +1354,10 @@ function render() {
     dockRect && renderDockRect();
   }
 
-  !draggingPens && activeLine && renderActiveLine();
+  !draggingPens && activeLine && canUsePenAnchors(activeLine) && renderActiveLine();
 
   // 绘画hover图元
-  options.anchorMode && hover && !draggingPens && !isDrawingHoveredLine && !textInputting && renderHoverAnchors();
+  options.anchorMode && hover && canUsePenAnchors(hover) && !draggingPens && !isDrawingHoveredLine && !textInputting && renderHoverAnchors();
 
   snap && renderSnap();
   renderCollaboratePointers();
@@ -1559,6 +1529,8 @@ function renderConnectedLines() {
 
     if (lineTexts) {
       for (const text of lineTexts) {
+        // 一次拖动可牵动多条线，每条线只绘制自己的标签，避免透明文字重复叠画。
+        if (text.parentId !== line.id) continue;
         if (text.hoverBackground) {
           text.fillStyles = [text.hoverBackground];
         } else if (text.activeBackground) {
@@ -1767,18 +1739,11 @@ function renderController() {
   // 绘画边界盒子
   ctx.strokeRect(activeBoundary.x, activeBoundary.y, activeBoundary.width, activeBoundary.height);
 
-  // 检查是否所有选中的图元都被锁定，框选会过滤掉锁定图元
-  const allLocked = activePens?.every((pen) => pen.locked);
-
   ctx.fillStyle = '#ffffff';
   ctx.setLineDash([]);
   ctx.lineWidth = 1;
   // 绘画大小控制点
-  let disableSize = options.disableSize || allLocked;
-  if (activePens.length === 1 && activePens[0].type === 'text' && activePens[0].textAutoSize) {
-    disableSize = true;
-  }
-  if (!disableSize) {
+  if (canTransformSelection(activePens, options, ControlPointType.Size)) {
     sizeCPs.forEach((pt) => {
       ctx.beginPath();
       ctx.fillRect(pt.x - 3.5 / data.scale, pt.y - 3.5 / data.scale, 7 / data.scale, 7 / data.scale);
@@ -1787,7 +1752,7 @@ function renderController() {
   }
 
   // 绘画旋转支点（locked 或禁用旋转的图元不显示）
-  if (options.editPivot && !allLocked) {
+  if (options.editPivot && canTransformSelection(activePens, options, ControlPointType.Rotate)) {
     if (!activeBoundary.pivot) {
       activeBoundary.pivot = {
         x: activeBoundary.x + activeBoundary.width / 2,
@@ -1870,7 +1835,7 @@ function renderHoverAnchors() {
   ctx.strokeStyle = options.anchorColor;
   ctx.fillStyle = options.anchorBackground;
 
-  const anchors = hover.disableAnchor ? [] : hover.anchors || [];
+  const anchors = hover.anchors || [];
   anchors.forEach((anchor) => {
     if (anchor.visible === false || anchor.disabled) {
       return;
@@ -2143,6 +2108,7 @@ function renderText(ctx: CanvasRenderingContext2D, pen: Pen) {
 
   ctx.save();
   ctx.font = getFont(pen, data);
+  transformTextRender(ctx, pen);
 
   // 绘画文字
   let fill: string;

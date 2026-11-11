@@ -59,6 +59,8 @@ import {
   beforeUpdateFns,
   changeThemeFns,
   calcLineRect,
+  canTransformSelection,
+  ControlPointType,
   dealData,
   destroyFns,
   dragoverFns,
@@ -206,6 +208,9 @@ function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
 function canPartialPatch(pen: Pen) {
   return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
 }
+
+/** 这些作者属性会改变控制点反馈，纯样式补丁不需要刷新选中层。 */
+const selectionControlKeys = new Set(['locked', 'disableSize', 'disableRotate', 'disableAnchor', 'textAutoSize']);
 
 const WindowResizeLayoutStyles = ['flex', 'width', 'height', 'box-sizing'] as const;
 const WindowResizeDisplayStyles = ['visibility', 'pointer-events'] as const;
@@ -2021,6 +2026,7 @@ export class Meta2d extends HTMLElement {
       options: o,
     });
 
+    this.clearUnavailableTransformPick();
     if (o.anchorMode & AnchorMode.Drawline) {
       this.topElement.style.cursor = `crosshair`;
     } else if (o.anchorMode & AnchorMode.Pencil) {
@@ -2653,10 +2659,11 @@ export class Meta2d extends HTMLElement {
       partial: !!queued?.partial,
     });
 
-    // 如果 locked 属性被修改，且该图元在 activePens 中，需要通知 hoverWorker 更新
+    // 选中图元的控制点限制变化后，即使边界不变也要更新选中层。
     if (this.options.mode && this.activePens?.length) {
-      const LockedUpdate = this.activePens.some((pen) => pen.patchFlag & PatchFlag.Lock);
-      if (LockedUpdate) {
+      const controlsChanged = this.activePens.some((pen) => pen.patchFlag & PatchFlag.Controls);
+      if (controlsChanged) {
+        this.clearUnavailableTransformPick();
         this.hoverWorker.postMessage({
           action: WorkerMessage.Active,
           activePens: this.activePens,
@@ -2981,7 +2988,6 @@ export class Meta2d extends HTMLElement {
           : ({ id: pen.id, type: pen.type, index: pen.index, patchFlag } as Pen);
       pen.__val = val;
       let style: boolean;
-      let interactive: InteractiveType;
       for (const k in val) {
         if (k.indexOf('.') === -1) {
           oldPen[k] = pen[k];
@@ -2995,13 +3001,10 @@ export class Meta2d extends HTMLElement {
             k === 'textActiveColor'
           ) {
             style = true;
-            if (pen[k]) {
-              interactive |= InteractiveType.Style;
-            }
           }
 
-          if (k === 'locked') {
-            patchFlag |= PatchFlag.Lock;
+          if (selectionControlKeys.has(k) && oldPen[k] !== pen[k]) {
+            patchFlag |= PatchFlag.Controls;
           }
           continue;
         }
@@ -3063,10 +3066,11 @@ export class Meta2d extends HTMLElement {
         }
       }
 
-      if (style) {
-        if (interactive & InteractiveType.Style) {
+      // 显式交互标记由调用方持有；自动样式位必须同时考虑文字和轮廓的六种颜色。
+      if (style && !Object.prototype.hasOwnProperty.call(val, 'interactive')) {
+        if (pen.hoverColor || pen.hoverBackground || pen.activeColor || pen.activeBackground || pen.textHoverColor || pen.textActiveColor) {
           pen.interactive |= InteractiveType.Style;
-        } else if (!pen.hoverColor && !pen.hoverBackground && !pen.activeColor && !pen.activeBackground) {
+        } else if (pen.interactive !== undefined) {
           pen.interactive &= ~InteractiveType.Style;
         }
       }
@@ -3865,6 +3869,15 @@ export class Meta2d extends HTMLElement {
     this.topElement.style.cursor = 'default';
     this.hoverWorker.postMessage({ action: WorkerMessage.Magnifier, clear: true });
     return result;
+  }
+
+  /** 画布或图元禁止变换时立即清理上次命中的手柄，避免等下一次鼠标移动。 */
+  private clearUnavailableTransformPick() {
+    if ((this.hoverType === HoverType.Resize && !canTransformSelection(this.activePens, this.options, ControlPointType.Size)) ||
+        (this.hoverType === HoverType.Rotate && !canTransformSelection(this.activePens, this.options, ControlPointType.Rotate))) {
+      this.hoverType = HoverType.None;
+      if (this.options.anchorMode < AnchorMode.Drawline) this.topElement.style.cursor = 'default';
+    }
   }
 
   updateController() {

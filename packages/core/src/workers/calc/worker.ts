@@ -70,6 +70,8 @@ const PARTIAL_KEYS = new Set<string>([
   'pivot',
   'lineIsEdge',
   'lineSmooth',
+  'disableSize',
+  'disableRotate',
   'textAutoSize',
   'fromArrowSize',
   'toArrowSize',
@@ -266,6 +268,10 @@ function onResize(e: MessageEvent) {
 }
 
 function onOption(e: MessageEvent) {
+  const next = e.data.options;
+  if (next && ['disableSize', 'disableRotate', 'anchorMode', 'mode'].some((key) => key in next && next[key] !== options[key])) {
+    clearTransformPick();
+  }
   Object.assign(options, e.data.options);
   probe.setEnabled(options.perfProbe);
 
@@ -335,6 +341,9 @@ function makePen(pen: Pen) {
 
 function onData(e: MessageEvent) {
   penMap.clear();
+  // 新文档的同坐标控制点仍需发送首次命中，旧画布的去重状态不能跨文档。
+  _sizePoint = undefined;
+  _rotatePoint = undefined;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -566,24 +575,36 @@ function onPick(e: MessageEvent) {
     self.postMessage({
       action: WorkerMessage.PickSize,
     });
-  } else {
-    if (rotatePoint) {
-      if (!_rotatePoint || rotatePoint.x !== _rotatePoint.x || rotatePoint.y !== _rotatePoint.y) {
-        _rotatePoint = rotatePoint;
-        self.postMessage({
-          action: WorkerMessage.PickRotate,
-          rotatePoint,
-        });
-      }
-    } else if (_rotatePoint) {
-      _rotatePoint = undefined;
+  }
+
+  if (rotatePoint) {
+    if (!_rotatePoint || rotatePoint.x !== _rotatePoint.x || rotatePoint.y !== _rotatePoint.y) {
+      _rotatePoint = rotatePoint;
       self.postMessage({
         action: WorkerMessage.PickRotate,
+        rotatePoint,
       });
     }
+  } else if (_rotatePoint) {
+    _rotatePoint = undefined;
+    self.postMessage({
+      action: WorkerMessage.PickRotate,
+    });
   }
 
   options.performance && console.timeEnd('pick');
+}
+
+/** 约束更新会使旧命中失效，即使鼠标没动；恢复时同一坐标也能再次通知主线程。 */
+function clearTransformPick() {
+  if (_sizePoint) {
+    _sizePoint = undefined;
+    self.postMessage({ action: WorkerMessage.PickSize });
+  }
+  if (_rotatePoint) {
+    _rotatePoint = undefined;
+    self.postMessage({ action: WorkerMessage.PickRotate });
+  }
 }
 
 function onPickLinePosition(e: MessageEvent) {
@@ -830,6 +851,8 @@ function onPatch(e: MessageEvent) {
   // 剩下 12ms 在别处。拆成 apply / post 两段来定位，否则只能猜。
   const _tApply = probe.now();
   const partialPatch = e.data.partial === true;
+  /** 一个配置补丁批次只清理一次变换命中。 */
+  let controlPickChanged = false;
 
   // 第 5.28 步：正在播放动画的图元被用户改了几何 ⇒ 动画以新位置 / 新尺寸为基准继续（见 rebaseAnimate）
   const beforeById = new Map<string, Pen>();
@@ -845,6 +868,14 @@ function onPatch(e: MessageEvent) {
     const _pen = penMap.get(pen.id);
     if (!_pen) {
       return;
+    }
+    controlPickChanged ||= !!(pen.patchFlag & PatchFlag.Controls);
+    // 完整和差量补丁都可能使悬停快照失效；下一次拾取需要发送新图元与锚点。
+    if (hoverId === _pen.id && ((pen.patchFlag & (PatchFlag.Rect | PatchFlag.Controls)) ||
+      (_pen.category === PenCategory.Line && ('lineSmooth' in pen || pen.anchors)))) {
+      hoverId = undefined;
+      _anchor = undefined;
+      _cp = undefined;
     }
     // setValue 队列的差量条目（主线程 valsToPens 的 partial）：不动几何的只带改动的键 ⇒ 只合并 calc 存着的那些。
     // 下面整套 patchClone 会把缺的几何写成 undefined、把图元抹掉。动几何的条目带着整套几何，照原路走。
@@ -907,16 +938,6 @@ function onPatch(e: MessageEvent) {
         delete _pen.calculative.gradientSegments;
       }
     }
-    // 与主线程 onPatch 的 hoverGeometryChanged 条件一致：主线程已经丢弃旧 hover；
-    // Calc 也必须按下一次命中重新计算边界并发送完整 Pick。
-    if (
-      hoverId === _pen.id &&
-      (pen.patchFlag & PatchFlag.Rect || (_pen.category === PenCategory.Line && ('lineSmooth' in pen || pen.anchors)))
-    ) {
-      hoverId = undefined;
-      _anchor = undefined;
-      _cp = undefined;
-    }
     if (pen.textBox) {
       textBoxs[pen.id] = pen.textBox;
       textBoxs[pen.id].index = pen.index;
@@ -949,6 +970,7 @@ function onPatch(e: MessageEvent) {
       }
     }
   });
+  if (controlPickChanged) clearTransformPick();
 
   probe.time('patch:apply', _tApply);
 

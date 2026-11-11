@@ -118,8 +118,8 @@ export interface Pen extends Rect {
   textGradient?: Gradient;
   textHoverColor?: string;
   textActiveColor?: string;
-  textFlip?: boolean; //文字是否镜像
-  textRotate?: boolean; //文字是否旋转
+  textFlip?: boolean; // 默认跟随图元翻转，显式 false 保持字形方向
+  textRotate?: boolean; // 默认跟随图元旋转，显式 false 保持字形方向
   textWrap?: TextWrap;
   ellipsis?: boolean;
   keepDecimal?: number; // 默认显示原内容；0 显示整数

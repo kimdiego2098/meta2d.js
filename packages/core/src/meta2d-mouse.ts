@@ -7,6 +7,9 @@ import { loadDragImages } from './meta2d-message';
 import { dispatchEvent } from './meta2d-event';
 import {
   calcRotate,
+  canTransformSelection,
+  canUsePenAnchors,
+  ControlPointType,
   dropFns,
   EventType,
   getAllChildren,
@@ -120,7 +123,7 @@ export class HoverTypeHandler {
   }
 
   private handleRotateDown(): boolean {
-    if (hasDisableRotatePen(this.parent.activePens)) {
+    if (!this.parent.activeBoundary || !canTransformSelection(this.parent.activePens, this.parent.options, ControlPointType.Rotate)) {
       return true;
     }
 
@@ -147,7 +150,7 @@ export class HoverTypeHandler {
   }
 
   private handleResizeDown(): boolean {
-    if (hasDisableSizePen(this.parent.activePens)) {
+    if (!this.parent.activeBoundary || !canTransformSelection(this.parent.activePens, this.parent.options, ControlPointType.Size)) {
       return true;
     }
     // 缩放期间的拾取快照可以失效，已开始的手势不能随悬浮状态一起丢失。
@@ -162,6 +165,8 @@ export class HoverTypeHandler {
 
   private handleLineAnchorDown(): boolean {
     if (!this.parent.options.mode) return false;
+    // 拾取回包可能早于属性提交；锚点拖动必须校验当前作者图元。
+    if (!canUsePenAnchors(this.parent.penMap.get(this.parent.hover?.id)) || !this.parent.hoverAnchor) return true;
 
     this.parent.drawingSession++;
     this.parent.hoverWorker.postMessage({ action: WorkerMessage.ActiveAnchor, cp: this.parent.hoverCp });
@@ -284,7 +289,7 @@ function handleEditAnchorDown(this: Meta2d): boolean {
   }
 
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor) {
+  if (!canUsePenAnchors(pen)) {
     return true;
   }
 
@@ -472,7 +477,7 @@ function getAnchorPoint(pen: Pen, point: Point): Point {
  */
 function persistDynamicAnchor(this: Meta2d): Point | undefined {
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor || !this.hoverAnchor) {
+  if (!canUsePenAnchors(pen) || !this.hoverAnchor) {
     return;
   }
 
@@ -533,7 +538,7 @@ function persistDynamicAnchor(this: Meta2d): Point | undefined {
 function startDrawingLineFromHoverAnchor(this: Meta2d): boolean {
   const anchor = persistDynamicAnchor.call(this);
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor || !anchor) {
+  if (!canUsePenAnchors(pen) || !anchor) {
     return true;
   }
 
@@ -1145,7 +1150,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
     if (this.editingAnchor) {
       const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
       const editingAnchor =
-        pen && !pen.locked && !pen.disableAnchor
+        canUsePenAnchors(pen)
           ? pen.category === PenCategory.Line
             ? this.hoverLinePoint || null
             : { x: this.mousePos.x, y: this.mousePos.y }
@@ -1988,7 +1993,7 @@ export function dragPensDone(
 }
 
 export function rotatePens(this: Meta2d, logAction?: boolean) {
-  if (hasDisableRotatePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Rotate)) {
     return;
   }
 
@@ -2044,7 +2049,7 @@ export function rotatePens(this: Meta2d, logAction?: boolean) {
 }
 
 export function rotatePensDone(this: Meta2d, e: { x: number; y: number }) {
-  if (hasDisableRotatePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Rotate)) {
     this.lastBeforeUpdate = undefined;
     return;
   }
@@ -2070,7 +2075,7 @@ export function rotatePensDone(this: Meta2d, e: { x: number; y: number }) {
 }
 
 export function resizePens(this: Meta2d, logAction?: boolean) {
-  if (hasDisableSizePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Size)) {
     return;
   }
 
@@ -2224,7 +2229,7 @@ function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], upda
 }
 
 export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {
-  if (hasDisableSizePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Size)) {
     this.lastBeforeUpdate = undefined;
     return;
   }
@@ -2247,14 +2252,6 @@ export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {
   });
 
   this.lastBeforeUpdate = undefined;
-}
-
-function hasDisableSizePen(pens: Pen[] = []) {
-  return pens.some((pen) => pen.disableSize);
-}
-
-function hasDisableRotatePen(pens: Pen[] = []) {
-  return pens.some((pen) => pen.disableRotate);
 }
 
 export function scaleCanvas(this: Meta2d, scale: number, mouse: Point) {

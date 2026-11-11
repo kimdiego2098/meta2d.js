@@ -1,6 +1,8 @@
 import { AnchorMode, Mode, WorkerMessage } from '../../types';
 import {
   expandRect,
+  canTransformSelection,
+  canUsePenAnchors,
   getBoundary,
   getCurveSegmentPoints,
   hasLineCrossSegment,
@@ -150,6 +152,8 @@ let hover: Pen;
 let hoverAnchorId: string;
 let activeAnchorId: string;
 
+// 控制点只服从用户选择的根图元；展开后的后代仍参与边界与锚点拾取。
+let selectedPens: Pen[];
 let activePen: Pen; // 用于判断原始活动图元是否单选图元，避免子图元干扰
 let activePens: Pen[]; // 当前活动图元集合，包括子图元
 let activeBoundary: Rect;
@@ -173,6 +177,7 @@ const PICK_TARGET_PER_CELL = 32;
  */
 export function initPickGrid(width = 1920, height = 1080, _offsetX = 0, _offsetY = 0, penCount?: number) {
   linePoints.clear();
+  selectedPens = undefined;
   activePen = undefined;
   activePens = undefined;
   activeBoundary = undefined;
@@ -248,8 +253,10 @@ export function remove(pen: Pen) {
   if (pen.id === hover?.id) {
     hover = undefined;
   }
-  if (pen.id === activePen?.id) {
-    activePen = undefined;
+  const selectedIndex = selectedPens?.findIndex((p) => p.id === pen.id) ?? -1;
+  if (selectedIndex >= 0) {
+    selectedPens.splice(selectedIndex, 1);
+    activePen = selectedPens.length === 1 ? selectedPens[0] : undefined;
   }
   if (activePens?.length) {
     activePens = activePens.filter((p: Pen) => p.id !== pen.id);
@@ -370,7 +377,7 @@ export function pick(
   let pens: any;
 
   // 判断是否选中了连线锚点
-  if (options.mode && !activePen?.locked && activePen?.category === PenCategory.Line) {
+  if (options.mode && activePen?.category === PenCategory.Line && canUsePenAnchors(activePen)) {
     pen = activePen;
     const anchors = pen.anchors || [];
 
@@ -428,27 +435,15 @@ export function pick(
   // 活动框的控制点和锚点需要优先于普通图元命中。
   else if (options.mode && activeBoundary) {
     pens = [];
-    const allLocked = activePens?.every((p: Pen) => p.locked);
-    if (boundingCPs && !allLocked && options.anchorMode < AnchorMode.Drawline) {
+    if (boundingCPs && options.anchorMode < AnchorMode.Drawline) {
       let sizeDirection = 0;
-      let r = hr;
+      const rotateRadius = handleRadius(ROTATE_PICK_PX, 8);
       for (const pt of boundingCPs) {
-        if (pt.rotate) {
-          if (options.disableRotate) {
-            break;
-          }
-          r = handleRadius(ROTATE_PICK_PX, 8);
-        }
+        const r = pt.rotate ? rotateRadius : hr;
         if (Math.abs(x - pt.x) < r && Math.abs(y - pt.y) < r) {
-          if (pt.rotate) {
-            return {
-              rotatePoint: pt,
-            };
-          } else {
-            return {
-              sizePoint: pt,
-              sizeDirection,
-            };
+          // 先比较坐标，再检查选区限制；普通鼠标移动不扫描选区成员。
+          if (canTransformSelection(selectedPens, options, pt.rotate ? ControlPointType.Rotate : ControlPointType.Size)) {
+            return pt.rotate ? { rotatePoint: pt } : { sizePoint: pt, sizeDirection };
           }
         }
         sizeDirection++;
@@ -499,7 +494,7 @@ export function pick(
         y >= item.y - margin &&
         y <= item.ey + margin
       ) {
-        if (!item.locked && (options.anchorMode || item.category === PenCategory.Line)) {
+        if (canUsePenAnchors(item) && (options.anchorMode || item.category === PenCategory.Line)) {
           // 判断是否在锚点上
           const anchors = item.anchors || [];
           for (let pt of anchors) {
@@ -513,14 +508,14 @@ export function pick(
         // 连线上的动态锚点属于编辑控制项，需要保持优先命中。
         if (item.category === PenCategory.Line) {
           const pt = pointOnLine(item, x, y);
-          if (pt && options.anchorMode && item.lineIsEdge) {
+          if (pt && options.anchorMode && item.lineIsEdge && canUsePenAnchors(item)) {
             return {
               pen: item,
               anchor: pt,
               linePoint: pt,
             };
           }
-        } else if (options.anchorMode && !item.locked && !item.disableAnchor && edgeFns[item.type]) {
+        } else if (options.anchorMode && canUsePenAnchors(item) && edgeFns[item.type]) {
           // 判断是否在边上
           const anchor = edgeFns[item.type](item, x, y);
           if (anchor) {
@@ -603,7 +598,7 @@ export function pick(
       found = false;
       // 已有选中目标、只是往下找 top 时不再认锚点，免得覆盖；
       // 例外是 group：它不绘制，不能挡住下面子图元的锚点（连线要连到子图元上）
-      if (options.anchorMode && (!sel || sel.type === 'group')) {
+      if (options.anchorMode && (!sel || sel.type === 'group') && canUsePenAnchors(item)) {
         // 判断是否在锚点上
         const anchors = item.anchors || [];
         for (let pt of anchors) {
@@ -616,16 +611,13 @@ export function pick(
           }
         }
 
-        if (!found) {
-          // 禁止编辑的图元不暴露动态边缘锚点，避免后续生成无法维护的连接关系。
-          if (!item.locked && !item.disableAnchor && edgeFns[item.type]) {
-            // 判断是否在边上
-            const pt = edgeFns[item.type](item, x, y);
-            if (pt) {
-              pen = item;
-              anchor = pt;
-              found = true;
-            }
+        if (!found && edgeFns[item.type]) {
+          // 判断是否在边上
+          const pt = edgeFns[item.type](item, x, y);
+          if (pt) {
+            pen = item;
+            anchor = pt;
+            found = true;
           }
         }
       }
@@ -637,7 +629,7 @@ export function pick(
           if (pt) {
             pen = item;
             linePoint = pt;
-            options.anchorMode && item.lineIsEdge && (anchor = pt);
+            options.anchorMode && item.lineIsEdge && canUsePenAnchors(item) && (anchor = pt);
             found = true;
           }
         }
@@ -962,8 +954,9 @@ export function onActive(e: MessageEvent) {
 
   // 根据pens计算包围盒
   if (e.data.pens?.length && (!e.data.boundary || e.data.calcBoundary)) {
+    selectedPens = e.data.pens.map((pen: Pen) => penMap.get(pen.id));
     activePens = getAllPens(penMap, e.data.pens);
-    activePen = e.data.pens.length === 1 ? activePens[0] : undefined;
+    activePen = selectedPens.length === 1 ? selectedPens[0] : undefined;
 
     let { penIds, boundary } = getPensInPenBoundary(activePens);
 
@@ -994,8 +987,11 @@ export function onActive(e: MessageEvent) {
   // 根据包围盒计算局部重绘pens
   else if (e.data.calcBoxPens) {
     activeBoundary = e.data.boundary;
-    e.data.activePens && (activePens = getAllPens(penMap, e.data.activePens));
-    activePen = activePens?.length === 1 ? activePens[0] : undefined;
+    if (e.data.activePens) {
+      selectedPens = e.data.activePens.map((pen: Pen) => penMap.get(pen.id));
+      activePens = getAllPens(penMap, e.data.activePens);
+    }
+    activePen = selectedPens?.length === 1 ? selectedPens[0] : undefined;
     let box = activeBoundary.box || activeBoundary;
 
     const points: Point[] = rectToPoints(activeBoundary);
@@ -1025,6 +1021,7 @@ export function onActive(e: MessageEvent) {
     self.postMessage({ action: WorkerMessage.Active, penIds, activeIds, box });
   } else {
     // 取消选中
+    selectedPens = undefined;
     activePen = undefined;
     activePens = undefined;
     activeBoundary = undefined;
@@ -1039,12 +1036,9 @@ export function onActive(e: MessageEvent) {
  */
 export function updateBoundingCPs() {
   if (activePens?.length && activeBoundary && (!activePen || activePen.category !== PenCategory.Line)) {
-    let t = ControlPointType.Rotate;
-    if (!activePens[0].textAutoSize || activePens[0].type !== 'text') {
-      t += ControlPointType.Size;
-    }
+    // 仅缓存坐标；限制和自动尺寸可以在选中框几何不变时切换。
     // 旋转点离角 ROTATE_PICK_PX 个屏幕像素：缩小时不和角上的缩放点叠在一起，放大时不跑远
-    boundingCPs = getBoundingCPs(activeBoundary, t, handleRadius(ROTATE_PICK_PX, 8));
+    boundingCPs = getBoundingCPs(activeBoundary, ControlPointType.Both, handleRadius(ROTATE_PICK_PX, 8));
 
     if (activeBoundary.rotate) {
       let pivot = activeBoundary.pivot;

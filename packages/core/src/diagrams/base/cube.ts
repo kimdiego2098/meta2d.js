@@ -1,5 +1,6 @@
 import { Pen, Point } from '../../models';
 
+/** 三面独立颜色优先，未指定面色时消费原生背景层及其状态投影。 */
 export function cube(ctx: CanvasRenderingContext2D, pen: Pen) {
   const { x, y, width,height, ex, ey } = pen;
   // 初始偏移：按宽度的比例
@@ -45,7 +46,7 @@ export function cube(ctx: CanvasRenderingContext2D, pen: Pen) {
       { x: ex, y: y },
       p2,
     ],
-    (pen as any).backgroundUp
+    (pen as any).backgroundUp ? [(pen as any).backgroundUp] : pen.fillStyles
   );
 
   // right (右侧其次)
@@ -60,12 +61,13 @@ export function cube(ctx: CanvasRenderingContext2D, pen: Pen) {
       },
       p3,
     ],
-    (pen as any).backgroundRight
+    (pen as any).backgroundRight ? [(pen as any).backgroundRight] : pen.fillStyles
   );
-  face(ctx, [p1, p2, p3, p4], (pen as any).backgroundFront);
+  face(ctx, [p1, p2, p3, p4], (pen as any).backgroundFront ? [(pen as any).backgroundFront] : pen.fillStyles);
 }
 
-function face(ctx: CanvasRenderingContext2D, points: Point[], fillStyle = '') {
+/** 每个面按背景层顺序填充一次，再描边；空背景保持透明且不改写作者配置。 */
+function face(ctx: CanvasRenderingContext2D, points: Point[], fillStyles: CanvasRenderingContext2D['fillStyle'][] = []) {
   ctx.save();
   ctx.beginPath();
   for (let i = 0; i < points.length; ++i) {
@@ -77,7 +79,7 @@ function face(ctx: CanvasRenderingContext2D, points: Point[], fillStyle = '') {
   }
   ctx.closePath();
 
-  if (fillStyle) {
+  for (const fillStyle of fillStyles) {
     ctx.fillStyle = fillStyle;
     ctx.fill();
   }

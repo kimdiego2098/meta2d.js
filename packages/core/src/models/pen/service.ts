@@ -1,6 +1,6 @@
 import { Direction, Point } from '../point';
 import { getDirection, getOrthogonalPoint, rotatePoint, simplifyOrthogonalPoints } from '../point/service';
-import { expandRect, getRectOfPoints, Rect, rotateRect, translateRect } from '../rect';
+import { ControlPointType, expandRect, getRectOfPoints, Rect, rotateRect, translateRect } from '../rect';
 import { BackgroundType, PatchFlag, PenCategory, TextAlign, TextVertical, TextWrap } from './const';
 import { Pen } from './pen';
 import { Vector2D } from '../../math';
@@ -9,6 +9,7 @@ import { Gradient } from './types';
 import { GradientType, Align } from './const';
 import { defaultAnchorFns } from './handle';
 import { getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
+import { AnchorMode, Mode, type Options } from '../../types';
 
 const ellipsis = '...';
 
@@ -61,6 +62,33 @@ function cloneAnchorValue(v: any): any {
     o[k] = c;
   }
   return o;
+}
+
+/** 选中层的显示、拾取和拖动都以选中根图元及当前画布选项判定同一种变换。 */
+export function canTransformSelection(pens: readonly Pen[] | undefined, options: Options, kind: ControlPointType.Size | ControlPointType.Rotate) {
+  if (options.mode !== Mode.Edit || (options.anchorMode ?? AnchorMode.Hidden) >= AnchorMode.Drawline || !pens?.length) {
+    return false;
+  }
+  const resize = kind === ControlPointType.Size;
+  const key = resize ? 'disableSize' : 'disableRotate';
+  if (options[key] || (pens.length === 1 && (pens[0].category === PenCategory.Line ||
+    (resize && pens[0].type === 'text' && pens[0].textAutoSize)))) {
+    return false;
+  }
+  // 多选变换共用一个框；有任一成员禁止该变换时，不能变换整个选区。
+  let unlocked = false;
+  for (const pen of pens) {
+    if (pen[key]) {
+      return false;
+    }
+    unlocked ||= !pen.locked;
+  }
+  return unlocked;
+}
+
+/** 禁用锚点只关闭连线和锚点编辑，图元主体仍可正常拾取。 */
+export function canUsePenAnchors(pen?: Pen): pen is Pen {
+  return !!pen && !pen.locked && !pen.disableAnchor && pen.visible !== false;
 }
 
 export function patchClone(pen: Pen, props?: any) {
@@ -126,8 +154,15 @@ export function patchClone(pen: Pen, props?: any) {
   if ('lineSmooth' in pen) {
     item.lineSmooth = pen.lineSmooth;
   }
-  if (pen.textAutoSize) {
-    item.textAutoSize = true;
+  // 计算线程与几何历史要保留变换限制；显式 false 或清除值也要覆盖已同步的副本。
+  if ('disableSize' in pen) {
+    item.disableSize = pen.disableSize;
+  }
+  if ('disableRotate' in pen) {
+    item.disableRotate = pen.disableRotate;
+  }
+  if ('textAutoSize' in pen) {
+    item.textAutoSize = pen.textAutoSize;
   }
   if (pen.fromArrowSize) {
     item.fromArrowSize = pen.fromArrowSize;
@@ -228,6 +263,38 @@ export function rotateRender(ctx: CanvasRenderingContext2D | OffscreenCanvasRend
   }
   ctx.rotate(rotate);
   ctx.translate(-x, -y);
+}
+
+/** 文字默认跟随图元；显式关闭时仅撤销字形方向，文字中心仍随图元位置和枢轴移动。 */
+export function transformTextRender(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, pen: Pen) {
+  const rotate = pen.textRotate === false && pen.category !== PenCategory.Line ? pen.rotate || 0 : 0;
+  const flipX = pen.textFlip === false && pen.flipX ? -1 : 1;
+  const flipY = pen.textFlip === false && pen.flipY ? -1 : 1;
+  const box = pen.textBox;
+  if ((!rotate && flipX === 1 && flipY === 1) || !box || !Number.isFinite(box.x + box.y + box.ex + box.ey)) {
+    return;
+  }
+  const x = (box.x + box.ex) / 2, y = (box.y + box.ey) / 2;
+  const direction = (pen.flipX ? -1 : 1) * (pen.flipY ? -1 : 1);
+  ctx.translate(x, y);
+  rotate && ctx.rotate(-rotate * direction * Math.PI / 180);
+  (flipX !== 1 || flipY !== 1) && ctx.scale(flipX, flipY);
+  ctx.translate(-x, -y);
+}
+
+/** 关闭跟随旋转后扩展局部文字范围，既有旋转脏区和拾取索引必须完整包住实际字形。 */
+export function updateTextRenderBounds(pen: Pen) {
+  const box = pen.textBox;
+  if (pen.textRotate !== false || !pen.rotate || pen.category === PenCategory.Line || !box || !Number.isFinite(box.x + box.y + box.ex + box.ey)) {
+    return;
+  }
+  const angle = pen.rotate * Math.PI / 180, cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+  const x = (box.x + box.ex) / 2, y = (box.y + box.ey) / 2;
+  const width = (box.ex - box.x) * cos + (box.ey - box.y) * sin;
+  const height = (box.ex - box.x) * sin + (box.ey - box.y) * cos;
+  box.x = x - width / 2; box.ex = x + width / 2;
+  box.y = y - height / 2; box.ey = y + height / 2;
+  box.width = width; box.height = height;
 }
 
 export function getFont(
@@ -707,9 +774,7 @@ export function translatePen(
   }
 
   translateRect(pen, offsetX, offsetY);
-  if (pen.textBox) {
-    translateRect(pen.textBox, offsetX, offsetY);
-  }
+  translateTextCache(pen, offsetX, offsetY);
   update?.push(patchClone(pen, { parentId: pen.parentId, textBox: pen.textBox, container: pen.container, patchFlag }));
 
   if (pen.children) {
@@ -755,12 +820,7 @@ export function rotatePen(
           pt.y += dy;
         });
       }
-      if (pen.textBox) {
-        pen.textBox.x += dx;
-        pen.textBox.ex += dx;
-        pen.textBox.y += dy;
-        pen.textBox.ey += dy;
-      }
+      translateTextCache(pen, dx, dy);
     }
 
     if (pen.rotate % 360 === 0) {
@@ -830,11 +890,7 @@ export function flipPen(
   pen.pivot && mirrorPoint(pen.pivot);
   const offsetX = pen.x - oldX;
   const offsetY = pen.y - oldY;
-  if (pen.textBox) {
-    // textBox 与普通图元一样保存翻转前的局部区域，翻转标记会在计算线程中
-    // 再处理其镜像；这里只同步图元整体位移。
-    translateRect(pen.textBox, offsetX, offsetY);
-  }
+  translateTextCache(pen, offsetX, offsetY);
 
   if (pen.anchors) {
     pen.anchors.forEach((anchor) => {
@@ -897,8 +953,9 @@ export function resizePen(
 
   const scaleX = activeBoundary.width / oldBoundary.width;
   const scaleY = activeBoundary.height / oldBoundary.height;
-  pen.flipX = scaleX < 0 !== !!pen.flipX;
-  pen.flipY = scaleY < 0 !== !!pen.flipY;
+  // 正向缩放保留作者未设置的翻转字段，不能因临时尺寸覆盖给图纸补写false。
+  if (scaleX < 0) pen.flipX = !pen.flipX;
+  if (scaleY < 0) pen.flipY = !pen.flipY;
 
   const oldCenter = {
     x: pen.x + pen.width / 2,
@@ -1081,6 +1138,19 @@ export function calcTextRect(pen: Pen) {
   pen.textRectY = bounds.y;
 }
 
+/** 同步搬运文字排版缓存；文字框可能引用图元枢轴，只移动四边，避免枢轴被重复平移。 */
+export function translateTextCache(pen: Pen, offsetX: number, offsetY: number) {
+  if (pen.textRectX !== undefined) pen.textRectX += offsetX;
+  if (pen.textRectY !== undefined) pen.textRectY += offsetY;
+  if (pen.textBox) {
+    pen.textBox.x += offsetX;
+    pen.textBox.ex += offsetX;
+    pen.textBox.y += offsetY;
+    pen.textBox.ey += offsetY;
+  }
+  pen.textLines?.forEach((line) => translateRect(line, offsetX, offsetY));
+}
+
 export function calcTextLines(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, pen: Pen) {
   pen.textBox = { x: Infinity, y: Infinity, ex: -Infinity, ey: -Infinity };
   const letterSpacing = pen.letterSpacing || 0;
@@ -1223,7 +1293,7 @@ function getTextLineItem(pen: Pen, text: string, textWidth: number, rowHeight: n
     pen.textBox.ey = ey;
   }
 
-  return { text, x, y, textWidth, textHeight: rowHeight, ex };
+  return { text, x, y, textWidth, textHeight: rowHeight, ex, ey };
 }
 
 function getTextEllipsis(
@@ -1714,13 +1784,7 @@ export function updateLineTextPosition(line: Pen, text: Pen): Pen {
   text.segment = segment;
   translateRect(text, offsetX, offsetY);
 
-  if (text.textRectX !== undefined) {
-    text.textRectX += offsetX;
-  }
-  if (text.textRectY !== undefined) {
-    text.textRectY += offsetY;
-  }
-  text.textLines?.forEach((item) => translateRect(item, offsetX, offsetY));
+  translateTextCache(text, offsetX, offsetY);
   text._rect && translateRect(text._rect, offsetX, offsetY);
 
   return text;

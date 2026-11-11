@@ -85,7 +85,7 @@
 | keepDecimal | 数字保留几位小数 |
 | textDecoration | None=0、Underline=1、LineThrough=2，配合 `textDecorationColor` / `textDecorationDash` |
 | textShadow / textShadowColor / textShadowBlur / textShadowOffsetX/Y | 文字阴影 |
-| textRotate / textFlip | 文字是否跟随图元旋转 / 翻转 |
+| textRotate / textFlip | 文字是否跟随图元旋转 / 翻转，默认开启；显式 false 时保持字形方向，文字中心继续随图元移动 |
 | textAutoSize | 输入后按文字内容自动调整尺寸 |
 
 ## 图片与图标

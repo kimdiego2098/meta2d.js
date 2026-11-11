@@ -1,6 +1,6 @@
 import { Pen } from '@meta2d/core';
+/** 绘制队列外框、出口连线和作者配置的多层填充。 */
 export function flowQueue(ctx: CanvasRenderingContext2D, pen: Pen) {
-  console.log('flowQueue', pen);
   const { x, y, width, height, ex, ey } = pen;
 
   ctx.beginPath();

@@ -47,6 +47,9 @@ import {
   setBackgrounds,
   TextDecoration,
   translateRect,
+  translateTextCache,
+  transformTextRender,
+  updateTextRenderBounds,
 } from '../../models';
 import { Options } from '../../types';
 import { deepClone, pSBC } from '../../utils';
@@ -115,6 +118,22 @@ let patchPens: Pen[] = []; // 临时需要绘画的pen
 let boundary: Rect = { x: 0, y: 0, ex: 0, ey: 0, width: 0, height: 0 };
 
 let hoverId: string;
+
+/** 影响文字测量或排版的局部字段必须一起失效缓存，不能只在正文或图元矩形变化时重算。 */
+const textLayoutKeys = new Set([
+  'text', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
+  'textAlign', 'textVertical', 'textWrap', 'ellipsis', 'keepDecimal', 'textUnit',
+  'textWidth', 'textHeight', 'textLeft', 'textRight', 'textTop', 'textBottom',
+  'textFlip', 'textRotate',
+]);
+
+/** 属性补丁与动画共用排版失效条件，热路径直接枚举差量字段，不分配键数组。 */
+function hasTextLayoutChange(item: Partial<Pen>) {
+  for (const key in item) {
+    if (textLayoutKeys.has(key)) return true;
+  }
+  return false;
+}
 let lastHoverPens: Pen[];
 let lastHoverBoundary: Rect;
 
@@ -1871,7 +1890,7 @@ function applyPatchState(d: any) {
 
     // 计算文字坐标
     // 零值、布尔假和清空补丁都改变文字内容，必须同步失效旧行和墨迹范围。
-    if ('text' in item || (hasTextContent(pen) && item.patchFlag & PatchFlag.Rect)) {
+    if (hasTextLayoutChange(item) || (hasTextContent(pen) && item.patchFlag & PatchFlag.Rect)) {
       pen.textLines = undefined; // 清除文字行缓存
       pen.textBox = undefined; // 清除文字范围缓存
       calcTextRect(pen);
@@ -2813,6 +2832,7 @@ function animate() {
  */
 function measureTextBox(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
   calcTextLines(ctx, pen);
+  updateTextRenderBounds(pen);
 
   // 判断文字是否超出pen范围，然后通知pick更新文字范围
   if (pen.textBox.x < pen.x || pen.textBox.y < pen.y || pen.textBox.ex > pen.ex || pen.textBox.ey > pen.ey) {
@@ -2849,6 +2869,8 @@ export function renderText(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
     ctx.restore();
     return;
   }
+
+  transformTextRender(ctx, pen);
 
   // 绘画文字
   let fill: string;
@@ -3300,39 +3322,23 @@ function applyAnimationItem(data: any): Pen[] | undefined {
     const pen = penMap.get(id);
     if (!pen) return;
     if (changedProperties && changedProperties[id]) {
-      // 与 calc 那处同一个坑（第六十四轮）：`x ?? y` 在坐标恰好为 0 时为假 ⇒ 文字框那一帧不跟着走
-      if (changedProperties[id].x != undefined || changedProperties[id].y != undefined) {
-        if (pen.textBox) {
-          const x = (changedProperties[id].x ?? pen.x) - pen.x;
-          const y = (changedProperties[id].y ?? pen.y) - pen.y;
-          pen.textBox.x += x;
-          pen.textBox.y += y;
-
-          const w = (changedProperties[id].width ?? pen.width) - pen.width;
-          const h = (changedProperties[id].height ?? pen.height) - pen.height;
-
-          if (w || h) {
-            pen.textBox.width += w;
-            pen.textBox.height += h;
-            Object.assign(pen, changedProperties[id]);
-            calcTextRect(pen);
-            pen.textLines = null;
-          } else {
-            pen.textLines.forEach((line) => {
-              line.x += x;
-              line.y += y;
-            });
-          }
-        }
+      const changed = changedProperties[id];
+      const x = (changed.x ?? pen.x) - pen.x;
+      const y = (changed.y ?? pen.y) - pen.y;
+      // 尺寸或独立文字旋转范围变化必须重新测量；纯平移只搬运缓存，保留逐帧快路径。
+      const textLayoutChanged = hasTextLayoutChange(changed) ||
+        (changed.width !== undefined && changed.width !== pen.width) ||
+        (changed.height !== undefined && changed.height !== pen.height) ||
+        (pen.textRotate === false && changed.rotate !== undefined && changed.rotate !== pen.rotate);
+      Object.assign(pen, changed);
+      if (textLayoutChanged) {
+        pen.textLines = undefined;
+        pen.textBox = undefined;
+        calcTextRect(pen);
+      } else if (x || y) {
+        // 文字框和每行的四条边必须同步，独立字形方向以文字框中心为枢轴。
+        translateTextCache(pen, x, y);
       }
-      if ('text' in changedProperties[id]) {
-        pen.textLines = null;
-        if (!pen.textRectX || !pen.textRectY) {
-          calcTextRect(pen);
-        }
-      }
-
-      Object.assign(pen, changedProperties[id]);
       // 动画能改 lineWidth / rotate / shadow* / 文字 ⇒ 墨迹余量跟着变。
       // 每帧每个动画图元一次 inkBox（400 个 ≈ 20µs/帧），是 M7a 快路径正确性的租金。
       trackInkPad(pen);
