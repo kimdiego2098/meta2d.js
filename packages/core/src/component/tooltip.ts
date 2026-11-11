@@ -19,6 +19,8 @@ export class Tooltip {
   private inside = false;
   private overBox = false;
   private domId?: string;
+  /** 应用可提供纯文本和定位图元；启用后不执行文档脚本或 Markdown。 */
+  resolveText?: (pen: Pen, position?: Point) => { pen: Pen; text: string } | undefined;
 
   constructor(private meta2d: Meta2d) {
     this.box.className = 'meta2d-tooltip';
@@ -32,14 +34,14 @@ export class Tooltip {
         z-index:90; box-sizing:border-box; }
       .meta2d-tooltip[hidden] { display:none; }
       .meta2d-tooltip .text { box-sizing:border-box; max-width:320px; min-height:30px;
-        max-height:400px; padding:8px 16px; border-radius:4px; background:#777777;
+        max-height:400px; padding:8px 16px; border-radius:4px; background:var(--meta2d-tooltip-background, #777777);
         color:#ffffff; line-height:1.8; overflow:auto; overflow-wrap:anywhere; }
       .meta2d-tooltip img { max-width:100%; }
       .meta2d-tooltip a { color:inherit; }
       .meta2d-tooltip .arrow { position:absolute; width:0; height:0; border:10px solid transparent;
-        left:50%; transform:translateX(-50%); bottom:-11px; border-top-color:#777777; }
+        left:50%; transform:translateX(-50%); bottom:-11px; border-top-color:var(--meta2d-tooltip-background, #777777); }
       .meta2d-tooltip.below .arrow { bottom:auto; top:-11px; border-top-color:transparent;
-        border-bottom-color:#777777; }
+        border-bottom-color:var(--meta2d-tooltip-background, #777777); }
     `;
     meta2d.shadowRoot.append(this.style, this.box);
     for (const name of ['mousemove', 'mouseover', 'mouseout', 'pointerdown'] as const) {
@@ -127,17 +129,20 @@ export class Tooltip {
     if (!id) return this.hide();
     if (position) this.position = { x: position.x, y: position.y };
     if (this.sourceId === id) {
-      this.reposition();
+      // 单元格等动态纯文本随逻辑坐标变化，普通文档提示仍只重新定位。
+      if (this.resolveText) this.refresh();
+      else this.reposition();
       return;
     }
     this.sourceId = id;
     this.refresh();
   }
 
-  /** 只有当前命中及其祖先的变化才重新执行用户函数。 */
+  /** 只有当前命中及其祖先的变化才重新解析提示内容。 */
   refresh(changedIds?: Set<string>) {
     if (!this.sourceId) return;
     let pen = this.meta2d.penMap.get(this.sourceId);
+    const source = pen;
     let owner: Pen;
     const visited = new Set<string>();
     while (pen && !visited.has(pen.id)) {
@@ -146,15 +151,27 @@ export class Tooltip {
         this.box.hidden = true;
         return;
       }
-      if (pen.tooltipFn && this.scriptSources.get(pen) !== pen.tooltipJs) delete pen.tooltipFn;
-      if (!owner && (pen.tooltipJs || pen.tooltip)) owner = pen;
+      if (!this.resolveText) {
+        if (pen.tooltipFn && this.scriptSources.get(pen) !== pen.tooltipJs) delete pen.tooltipFn;
+        if (!owner && (pen.tooltipJs || pen.tooltip)) owner = pen;
+      }
       pen = this.meta2d.penMap.get(pen.parentId);
     }
     if (changedIds && ![...changedIds].some((id) => visited.has(id) || id === this.sourceId || id === this.currentId)) return;
-    this.currentId = owner?.id;
-    this.box.hidden = true;
-    if (!owner) return;
     try {
+      if (this.resolveText) {
+        const content = source && this.resolveText(source, this.position);
+        this.currentId = content?.pen.id;
+        if (!content?.text) { this.box.hidden = true; return; }
+        // 同一图元内的高频移动只重新定位，文字未变时不重建 DOM。
+        if (this.text.textContent !== content.text) this.text.textContent = content.text;
+        this.box.hidden = false;
+        this.reposition();
+        return;
+      }
+      this.currentId = owner?.id;
+      this.box.hidden = true;
+      if (!owner) return;
       // 与 1.0 一致：鼠标移入后才把脚本编译为临时 tooltipFn。
       if (!owner.tooltipFn && owner.tooltipJs) {
         const fn = new Function('pen', owner.tooltipJs) as Pen['tooltipFn'];
@@ -178,7 +195,8 @@ export class Tooltip {
       this.box.hidden = false;
       this.reposition();
     } catch (error) {
-      console.warn('tooltip error', owner.id, error);
+      this.box.hidden = true;
+      console.warn('tooltip error', this.sourceId, error);
     }
   }
 
@@ -248,6 +266,7 @@ export class Tooltip {
 
   destroy() {
     this.reset();
+    this.resolveText = undefined;
     this.observer?.disconnect();
     for (const name of ['mousemove', 'mouseover', 'mouseout', 'pointerdown'] as const) {
       this.meta2d.shadowRoot.removeEventListener(name, this.onPointer, true);
