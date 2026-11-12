@@ -62,7 +62,9 @@ export async function renderBackground(options: Options, data: Meta2dData) {
 
 function drawGrid(data: Meta2dData, grid: any, x: number, y: number, pageWidth: number, pageHeight: number) {
   const gridSize = (grid.size || 20) * data.scale;
-  const boundary = { x, y, ex: x + pageWidth, ey: y + pageHeight };
+  // 网格仅生成可见纸张内的线段，保留一设备像素余量覆盖边缘描边。
+  const boundary = { x: Math.max(x, -1 / dpr), y: Math.max(y, -1 / dpr), ex: Math.min(x + pageWidth, (width + 1) / dpr), ey: Math.min(y + pageHeight, (height + 1) / dpr) };
+  if (!Number.isFinite(gridSize) || gridSize <= 0 || boundary.x >= boundary.ex || boundary.y >= boundary.ey) return;
   const gridRotate = (grid.rotate || 0) % 90;
 
   const boldStrokeStyle = grid.color || GridColor;
@@ -81,7 +83,7 @@ function drawGrid(data: Meta2dData, grid: any, x: number, y: number, pageWidth: 
     ctx.rotate((gridRotate * Math.PI) / 180);
     ctx.translate(-data.x, -data.y);
 
-    const expandedBoundary = calculateExpandedBoundary(boundary, data.x, data.y);
+    const expandedBoundary = calculateExpandedBoundary(boundary, data.x, data.y, gridRotate);
     drawAlignedGrid(ctx, gridSize, data, expandedBoundary, lightStrokeStyle, boldStrokeStyle);
     ctx.restore();
   } else {
@@ -89,10 +91,12 @@ function drawGrid(data: Meta2dData, grid: any, x: number, y: number, pageWidth: 
   }
 }
 
+/** 逆旋转可见区域的四角，在网格坐标系中只遍历能覆盖视口的最小外框。 */
 function calculateExpandedBoundary(
   boundary: { x: number; y: number; ex: number; ey: number },
   centerX: number,
   centerY: number,
+  rotation: number,
 ) {
   const { x, y, ex, ey } = boundary;
 
@@ -103,21 +107,21 @@ function calculateExpandedBoundary(
     { x: ex, y: ey },
   ];
 
-  let maxDistance = 0;
+  const angle = -rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const corner of corners) {
     const dx = corner.x - centerX;
     const dy = corner.y - centerY;
-    const distance = Math.sqrt(dx * dx + dy * dy);
-    if (distance > maxDistance) {
-      maxDistance = distance;
-    }
+    const x = centerX + dx * cos - dy * sin, y = centerY + dx * sin + dy * cos;
+    minX = Math.min(minX, x); minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
   }
 
   return {
-    x: centerX - maxDistance,
-    y: centerY - maxDistance,
-    ex: centerX + maxDistance,
-    ey: centerY + maxDistance,
+    x: minX,
+    y: minY,
+    ex: maxX,
+    ey: maxY,
   };
 }
 

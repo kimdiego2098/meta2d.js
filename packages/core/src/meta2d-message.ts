@@ -179,13 +179,12 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   postView.call(this, {
     action: WorkerMessage.UpdateView,
     // vectors 只在 open / addVectors 时同步；随视口消息发送会让 render 的 viewSig 每次平移都序列化全部块定义
-    data: { ...this.data, pens: [], vectors: undefined },
+    data: { ...this.data, ...e.data.viewport, pens: [], vectors: undefined },
     penIds: e.data.penIds,
     width: e.data.width,
     height: e.data.height,
     // calc 发出这一条的时刻（由 calc 盖章）—— 和下面 `postedAt` 一起量 calc→主线程那一截。
-    // ⚠ 注意 `data` 是**此刻**的 `this.data` 快照，不是 calc 算这一条时的视口：
-    // 第十四轮 42% 的投递视口一动没动，怀疑就出在这个时间差上（§0.5-H18 ⑥）。
+    // 图元集合与 calc 实际查询的视口成对转发，背压等待期间不读取后续作者视口。
     calcSentAt: e.data.sentAt,
     // 内容变了、render 必须整屏重画（见 calc onDataChunk）
     repaint: e.data.repaint,
@@ -893,7 +892,7 @@ function onPatch(this: Meta2d, e: MessageEvent) {
 
   const gifPens = [];
   const svgResized: string[] = [];
-  let hoverGeometryChanged = false;
+  let hoverSnapshotChanged = false;
   update?.forEach((item: Pen) => {
     const pen = this.penMap.get(item.id) || this.penMap.get(item.oldId);
     if (!pen) {
@@ -913,13 +912,13 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     }
     if (
       this.hover?.id === pen.id &&
-      (((item.patchFlag || 0) & PatchFlag.Rect) ||
+      (((item.patchFlag || 0) & (PatchFlag.Rect | PatchFlag.Controls)) ||
         (pen.category === PenCategory.Line && (item.anchors || 'lineSmooth' in item)))
     ) {
-      // hover 保存的是拾取时的结构化克隆。几何更新后继续使用会在 Hover 画布重绘旧路径，形成残影。
+      // 悬停快照的路径或锚点限制已失效，不能让选中层重绘旧反馈。
       // anchors 只对连线算几何：节点的完整补丁也会带 anchors（如表格 render 的空 setValue），
       // 误判会在按下后清空 hover，后续 mousemove 跳过图元 mouseMove 直接拖动图元。
-      hoverGeometryChanged = true;
+      hoverSnapshotChanged = true;
     }
     const activeIndex = this.activePens.findIndex((activePen) => activePen.id === pen.id);
     if (activeIndex >= 0) {
@@ -960,7 +959,7 @@ function onPatch(this: Meta2d, e: MessageEvent) {
       svgResized.push(pen.id);
     }
   });
-  if (hoverGeometryChanged) {
+  if (hoverSnapshotChanged) {
     this.hover = undefined;
     this.hoverTopId = undefined;
     this.hoverLinePoint = undefined;
@@ -968,6 +967,7 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     this.hoverBoundary = undefined;
     this.hoverType = HoverType.None;
     this.hoverCp = undefined;
+    if (this.options.anchorMode < AnchorMode.Drawline) this.topElement.style.cursor = 'default';
     this.hoverWorker.postMessage({ action: WorkerMessage.Hover, pen: undefined });
     this.renderWorker.postMessage({ action: WorkerMessage.Hover });
   }
@@ -1096,6 +1096,10 @@ function onTextAutoSize(this: Meta2d, e: MessageEvent) {
 
 // 连线绘画完成回调消息
 async function onDrawingLine(this: Meta2d, e: MessageEvent) {
+  if (!this.isConnected || e.data.drawingSession !== this.drawingSession) return;
+  const drawingSession = this.drawingSession, document = this.data;
+  /** 成功、拒绝和异常都只归属本次绘制，旧结果不能修改新文档或新草稿。 */
+  const ownsDrawing = () => this.isConnected && this.data === document && this.drawingSession === drawingSession;
   // 一条线结束（完成、点数不够被取消、被 beforeConnectLine 拒绝都走这里）⇒ 撤销画线中空格切的线型
   restoreDrawingLineType.call(this);
   const line = e.data.pen;
@@ -1106,15 +1110,32 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     return;
   }
 
+  // 新连线以 Worker 实际吸附的端点为准，主线程悬停回执可能尚未到达。
+  if (!line.id) {
+    const from = line.anchors?.[0];
+    const to = line.anchors?.at(-1);
+    this.drawingLineFrom = from?.connectedPen && from.connectedAnchor ? { penId: from.connectedPen, anchorId: from.connectedAnchor } : undefined;
+    this.drawingLineTo = to?.connectedPen && to.connectedAnchor ? { penId: to.connectedPen, anchorId: to.connectedAnchor } : undefined;
+  }
   const fromPen = this.drawingLineFrom ? this.penMap.get(this.drawingLineFrom.penId) : undefined;
   const toPen = this.drawingLineTo ? this.penMap.get(this.drawingLineTo.penId) : undefined;
   // 生命周期回调传入真实起终点图元，调用方可基于连接双方决定是否允许建立连线。
-  if (!e.data.rollback && this.beforeConnectLine && !(await this.beforeConnectLine(line, fromPen, toPen))) {
-    this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, esc: true });
-    this.interactionStateMachine.state = InteractionMode.None;
-    this.drawingLineFrom = undefined;
-    this.drawingLineTo = undefined;
-    return;
+  if (!e.data.rollback && this.beforeConnectLine) {
+    let accepted: boolean;
+    try {
+      accepted = await this.beforeConnectLine(line, fromPen, toPen);
+    } catch (error) {
+      if (!ownsDrawing()) return;
+      throw error;
+    }
+    if (!ownsDrawing()) return;
+    if (!accepted) {
+      this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, drawingSession, esc: true });
+      this.interactionStateMachine.state = InteractionMode.None;
+      this.drawingLineFrom = undefined;
+      this.drawingLineTo = undefined;
+      return;
+    }
   }
 
   let add: Pen[];
@@ -1150,7 +1171,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
 
     if (!beforeChangedPens.has(pen.id)) {
       // 必须在首次修改前保留快照，撤销时才能完整恢复 connectedLines。
-      beforeChangedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
+      // 稀疏补丁必须显式清空反向引用，否则撤销首条连线会留下已删除的连接。
+      beforeChangedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect, connectedLines: structuredClone(pen.connectedLines || []) }));
     }
     connectLine(pen, anchor, line, lineAnchor);
     changedPens.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
@@ -1158,9 +1180,10 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
 
   if (line.id) {
     const beforeUpdateMap = new Map<string, Pen>();
+    /** 重连前同时保存连接集合为空的节点，撤销时才能移除新建的反向引用。 */
     const recordBeforeUpdate = (pen: Pen) => {
       if (!beforeUpdateMap.has(pen.id)) {
-        beforeUpdateMap.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
+        beforeUpdateMap.set(pen.id, patchClone(pen, { patchFlag: PatchFlag.Active | PatchFlag.Rect, connectedLines: structuredClone(pen.connectedLines || []) }));
       }
     };
     const storedLine = this.penMap.get(line.id);

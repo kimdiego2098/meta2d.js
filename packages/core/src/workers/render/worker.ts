@@ -1,6 +1,6 @@
 import { PlayState, WorkerMessage } from '../../types';
 import { penDefines } from '../../diagrams';
-import { setVectors } from '../../models/vector/store';
+import { resetVectors, setVectors } from '../../models/vector/store';
 import { fillDefaultAnchors } from '../../diagrams/base';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
@@ -423,7 +423,9 @@ function onData(e: MessageEvent) {
 
   cancalAnimation();
 
-  setVectors(e.data.data.vectors);
+  // 完整文档结束上一页的几何归属；只修改选项的消息保留当前定义。
+  if (e.data.data.pens) resetVectors(e.data.data.vectors);
+  else setVectors(e.data.data.vectors);
   if (e.data.data.pens) {
     data = e.data.data;
     // 主线程没发的默认锚点（见 elideDefaultAnchors）

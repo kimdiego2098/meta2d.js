@@ -3,12 +3,12 @@ import type { VectorGeom, VectorItem } from './types';
 /**
  * 共享几何（CAD 块、Visio 母版）仓库。
  *
- * 每个线程（主线程、render / hover worker）各持一份：主线程用于导出 SVG，worker 用于绘制。
- * 由 Meta2d.open（data.vectors）和 Meta2d.addVectors（WorkerMessage.AddVectors）同步。
- * 只增不删：撤销、粘贴回来的图元可能仍引用旧定义，定义本身很小且按 id 去重。
+ * render / hover worker 各持有当前文档的定义，主线程导出直接解析所属文档。
+ * 打开文档整体替换仓库，增量资源只在当前文档内合并，供撤销和重做继续引用。
  */
-const vectorDefs: Record<string, VectorGeom> = Object.create(null);
+let vectorDefs: Record<string, VectorGeom> = Object.create(null);
 
+/** 同一文档的新增定义按编号合并，不删除历史操作仍可引用的资源。 */
 export function setVectors(defs?: Record<string, VectorGeom>) {
   if (!defs) {
     return;
@@ -16,6 +16,12 @@ export function setVectors(defs?: Record<string, VectorGeom>) {
   for (const id in defs) {
     defs[id] && (vectorDefs[id] = defs[id]);
   }
+}
+
+/** 文档替换时释放全部旧定义及其路径缓存引用；空文档也必须结束上一页的资源归属。 */
+export function resetVectors(defs?: Record<string, VectorGeom>) {
+  vectorDefs = Object.create(null);
+  setVectors(defs);
 }
 
 export function getVector(id: string): VectorGeom | undefined {

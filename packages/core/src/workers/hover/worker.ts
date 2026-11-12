@@ -1,6 +1,6 @@
 import { CollaboratePointer, Mode, Options, WorkerMessage } from '../../types';
 import { penDefines } from '../../diagrams';
-import { setVectors } from '../../models/vector/store';
+import { resetVectors, setVectors } from '../../models/vector/store';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
   Rect,
@@ -246,7 +246,8 @@ function onData(e: MessageEvent) {
   activeLine = undefined;
   images = {};
 
-  setVectors(e.data.vectors);
+  // 悬停层每次接收文档都替换资源，缺失定义不能借用上一页的同名图形。
+  resetVectors(e.data.vectors);
   Object.assign(data, e.data.data);
   pathBBoxs = e.data.pathBBoxs;
   loadIconfontsAndRedraw(data.iconfonts);

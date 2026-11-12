@@ -118,7 +118,6 @@ import {
   InputMode,
   Event,
   VectorGeom,
-  setVectors,
   collectVectorRefs,
 } from './models';
 import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
@@ -1299,7 +1298,6 @@ export class Meta2d extends HTMLElement {
     const animatePens = dealData(this.data.pens, this.penMap);
     this.initMessageEvents();
     this.data.paths && getPathBBoxs(this.data.paths);
-    setVectors(this.data.vectors);
     // 项目初始化函数
     if (this.data.initJs?.trim()) {
       try {
@@ -2083,7 +2081,6 @@ export class Meta2d extends HTMLElement {
       return;
     }
     this.data.vectors = { ...(this.data.vectors || {}), ...vectors };
-    setVectors(vectors);
     this.renderWorker.postMessage({ action: WorkerMessage.AddVectors, vectors });
     this.hoverWorker.postMessage({ action: WorkerMessage.AddVectors, vectors });
     if (broadcast && this.collaborate) {

@@ -489,7 +489,7 @@ export function drawVector(ctx: Ctx, pen: Pen, opts: VectorDrawOptions = {}) {
   const onePx = worldPx > 0 ? 1 / worldPx : 1;
   const minLw = pen.lineWidth > 1 ? pen.lineWidth : onePx;
   // '$lw'：线宽跟随图元。lineWidth 为 0 表示不描边，没有设置时 1 像素
-  const penLw = pen.lineWidth > 0 ? Math.max(pen.lineWidth, onePx) : onePx;
+  const penLw = pen.lineWidth === 0 ? 0 : pen.lineWidth > 0 ? Math.max(pen.lineWidth, onePx) : onePx;
 
   drawItems(
     ctx,

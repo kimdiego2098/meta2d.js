@@ -130,7 +130,7 @@ export class Tooltip {
     if (position) this.position = { x: position.x, y: position.y };
     if (this.sourceId === id) {
       // 单元格等动态纯文本随逻辑坐标变化，普通文档提示仍只重新定位。
-      if (this.resolveText) this.refresh();
+      if (this.resolveText) this.refresh(undefined, true);
       else this.reposition();
       return;
     }
@@ -138,8 +138,8 @@ export class Tooltip {
     this.refresh();
   }
 
-  /** 只有当前命中及其祖先的变化才重新解析提示内容。 */
-  refresh(changedIds?: Set<string>) {
+  /** 只有当前命中及其祖先的变化才重新解析内容；连续指针移动不重复布局相同节点提示。 */
+  refresh(changedIds?: Set<string>, pointer = false) {
     if (!this.sourceId) return;
     let pen = this.meta2d.penMap.get(this.sourceId);
     const source = pen;
@@ -161,12 +161,15 @@ export class Tooltip {
     try {
       if (this.resolveText) {
         const content = source && this.resolveText(source, this.position);
+        const changedOwner = this.currentId !== content?.pen.id;
         this.currentId = content?.pen.id;
         if (!content?.text) { this.box.hidden = true; return; }
-        // 同一图元内的高频移动只重新定位，文字未变时不重建 DOM。
-        if (this.text.textContent !== content.text) this.text.textContent = content.text;
+        // 节点提示锚定图元几何，只有连线提示随指针定位；显式数据刷新仍完整更新位置。
+        const changedText = this.text.textContent !== content.text;
+        const layout = !pointer || this.box.hidden || changedOwner || changedText || content.pen.category === PenCategory.Line;
+        if (changedText) this.text.textContent = content.text;
         this.box.hidden = false;
-        this.reposition();
+        if (layout) this.reposition();
         return;
       }
       this.currentId = owner?.id;
