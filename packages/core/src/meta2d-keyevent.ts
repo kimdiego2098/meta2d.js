@@ -1004,7 +1004,8 @@ export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: 
   };
   for (const lineId of translatedLineIds) {
     const line = this.penMap.get(lineId);
-    if (!line?.anchors?.length) {
+    // 零位移仍可改变容器归属，但端点没有离开锚点，不参与断连。
+    if (!line?.anchors?.length || (dx === 0 && dy === 0)) {
       continue;
     }
 
