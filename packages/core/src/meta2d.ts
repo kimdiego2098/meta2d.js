@@ -3708,7 +3708,8 @@ export class Meta2d extends HTMLElement {
       return;
     }
 
-    pens = pens?.filter((pen) => !pen.locked && pen.visible !== false);
+    // 编辑器的显式选区用于属性查看及解除锁定、隐藏；运行态仍只接受可操作图元。
+    pens = pens?.filter((pen) => this.options.mode === Mode.Edit || (!pen.locked && pen.visible !== false));
 
     if (pens) {
       if (pens.length === 1) {
@@ -3739,7 +3740,8 @@ export class Meta2d extends HTMLElement {
   }
 
   selectAll(invert = false) {
-    const allPens = Array.from(this.penMap.values());
+    // 全选与框选遵循同一拾取范围，不能把显式观察的锁定、隐藏图元加入批量操作。
+    const allPens = Array.from(this.penMap.values()).filter((pen) => !pen.locked && pen.visible !== false);
     if (!invert) {
       this.active(allPens);
       return;
