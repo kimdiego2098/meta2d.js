@@ -3715,13 +3715,23 @@ export class Meta2d extends HTMLElement {
       if (pens.length === 1) {
         this.activePens = pens;
       } else {
-        // 移除子图元
+        // 只移除已选祖先覆盖的后代，不丢弃其他分支中显式选择的子图元。
         this.activePens = [];
+        const selectedIds = new Set(pens.map((pen) => pen.id));
+        const addedIds = new Set<string>();
         for (const p of pens) {
           const pen = this.penMap.get(p.id);
-          if (pen && !pen.parentId) {
-            this.activePens.push(pen);
+          if (!pen || addedIds.has(pen.id)) continue;
+          let parentId = pen.parentId;
+          // 非法父子环不能阻塞主线程；有效关系只沿当前分支查找已选祖先。
+          const visited = new Set([pen.id]);
+          while (parentId && !selectedIds.has(parentId) && !visited.has(parentId)) {
+            visited.add(parentId);
+            parentId = this.penMap.get(parentId)?.parentId;
           }
+          if (parentId && selectedIds.has(parentId)) continue;
+          addedIds.add(pen.id);
+          this.activePens.push(pen);
         }
       }
     } else if (!activeBoundary) {
@@ -3741,7 +3751,7 @@ export class Meta2d extends HTMLElement {
 
   selectAll(invert = false) {
     // 全选与框选遵循同一拾取范围，不能把显式观察的锁定、隐藏图元加入批量操作。
-    const allPens = Array.from(this.penMap.values()).filter((pen) => !pen.locked && pen.visible !== false);
+    const allPens = Array.from(this.penMap.values()).filter((pen) => !pen.parentId && !pen.locked && pen.visible !== false);
     if (!invert) {
       this.active(allPens);
       return;
