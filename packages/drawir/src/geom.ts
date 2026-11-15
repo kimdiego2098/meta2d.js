@@ -8,6 +8,8 @@ import {
   VectorBox,
   VectorColor,
   VectorGeom,
+  VectorGradient,
+  VectorPaint,
   VectorHatchLine,
   VectorItem,
   VectorMatrix,
@@ -39,7 +41,6 @@ import {
   translateMatrix,
 } from '@meta2d/math';
 
-// 矩阵、包围盒、曲线等通用几何已移到 @meta2d/math；这里重新导出，保持 models/vector 原有的导出面不变
 export * from '@meta2d/math';
 
 
@@ -123,7 +124,7 @@ export function estimateTextWidth(text: string, height: number) {
 
 /** 字符宽度（字高的倍数），与 estimateTextWidth 一致 */
 function charWidth(ch: string) {
-  if (ch.codePointAt(0) > 0x2e80) return 1;
+  if ((ch.codePointAt(0) || 0) > 0x2e80) return 1;
   if (ch === ' ') return 0.35;
   if (/[A-Z0-9mwMW]/.test(ch)) return 0.7;
   return 0.55;
@@ -152,7 +153,7 @@ export function maxWordWidth(text: string) {
  */
 export function wrapTextLines(text: string, height: number, maxWidth?: number): string[] {
   const paragraphs = text.split('\n');
-  if (!(maxWidth > 0) || !(height > 0)) return paragraphs;
+  if (!(maxWidth && maxWidth > 0) || !(height > 0)) return paragraphs;
   const limit = maxWidth / height + 1e-6;
   const lines: string[] = [];
   for (const para of paragraphs) {
@@ -182,7 +183,7 @@ export function wrapTextLines(text: string, height: number, maxWidth?: number): 
 
 /** 文字项实际显示的行（定宽文字按 bw 自动换行） */
 export function textItemLines(item: VectorTextItem): string[] {
-  return wrapTextLines(item.text, item.h, item.bw > 0 ? item.bw / (item.w || 1) : undefined);
+  return wrapTextLines(item.text, item.h, (item.bw || 0) > 0 ? item.bw! / (item.w || 1) : undefined);
 }
 
 export function textItemBox(item: VectorTextItem): VectorBox {
@@ -223,6 +224,9 @@ export function textItemBox(item: VectorTextItem): VectorBox {
   return acc.box();
 }
 
+/** 图片项的单位正方形 */
+const UNIT_BOX: VectorBox = { x: 0, y: 0, width: 1, height: 1 };
+
 /**
  * 计算几何的包围盒。
  * @param resolve 根据 id 取共享几何（用于 ref），找不到时忽略该引用
@@ -256,6 +260,25 @@ export function computeItemsBox(items: VectorItem[], resolve?: (id: string) => V
       case 'r': {
         const def = resolve?.(item.id);
         def && acc.addBox(transformBox(item.m, def.bbox));
+        break;
+      }
+      case 'i':
+        acc.addBox(transformBox(item.m, UNIT_BOX));
+        break;
+      case 'c': {
+        // 可见范围 = 裁剪路径框 ∩ 内容框
+        const clip = new BoxAccumulator();
+        accumulatePathBox(item.d, clip);
+        const inner = computeItemsBox(item.items, resolve);
+        if (clip.empty || !item.items.length) break;
+        const x0 = Math.max(clip.minX, inner.x);
+        const y0 = Math.max(clip.minY, inner.y);
+        const x1 = Math.min(clip.maxX, inner.x + inner.width);
+        const y1 = Math.min(clip.maxY, inner.y + inner.height);
+        if (x1 >= x0 && y1 >= y0) {
+          acc.add(x0, y0);
+          acc.add(x1, y1);
+        }
         break;
       }
     }
@@ -466,26 +489,23 @@ export function transformHatchLine(m: VectorMatrix, line: VectorHatchLine): Vect
 }
 
 /** 颜色是否为 IR 中的动态取值 */
-export function isDynamicColor(c: VectorColor | undefined) {
+export function isDynamicColor(c: VectorPaint | undefined) {
   return c === '$fg' || c === '$bg';
 }
 
-/**
- * 图元框的最小边长（画布坐标）。core 的视口筛选会跳过宽或高小于 2 的普通图元（isTinyPen），
- * 而 CAD 里的水平线、竖线包围盒某个方向恰好为 0，必须撑开，否则整张图的横竖线全部不显示。
- */
-export const MIN_PEN_SIZE = 2;
+/** 是否为 IR 渐变（不是颜色字符串，也不是 CanvasGradient / CanvasPattern） */
+export function isGradient(c: unknown): c is VectorGradient {
+  return !!c && typeof c === 'object' && Array.isArray((c as VectorGradient).stops);
+}
 
-/** 由几何包围盒得到图元的 x / y / width / height：细的方向撑到 MIN_PEN_SIZE 并居中，几何不变 */
-export function penRectOfGeom(bbox: VectorBox) {
-  const width = Math.max(bbox.width, MIN_PEN_SIZE);
-  const height = Math.max(bbox.height, MIN_PEN_SIZE);
-  return {
-    x: bbox.x - (width - bbox.width) / 2,
-    y: bbox.y - (height - bbox.height) / 2,
-    width,
-    height,
-  };
+/** 渐变随几何变换：左乘到渐变矩阵 */
+export function transformGradient(g: VectorGradient, m: VectorMatrix): VectorGradient {
+  return { ...g, m: g.m ? multiplyMatrix(m, g.m) : m };
+}
+
+/** 渐变的代表色（中间色标），供不支持渐变的后端退化使用 */
+export function gradientFallback(g: VectorGradient): string {
+  return g.stops[Math.floor(g.stops.length / 2)]?.c ?? 'none';
 }
 
 /**
@@ -533,6 +553,8 @@ export function transformItem(item: VectorItem, m: VectorMatrix, k = matrixScale
         const s: VectorStyle = { ...item.s };
         typeof s.lw === 'number' && (s.lw *= k);
         s.dash && (s.dash = s.dash.map((v) => v * k));
+        isGradient(s.fill) && (s.fill = transformGradient(s.fill, m));
+        isGradient(s.stroke) && (s.stroke = transformGradient(s.stroke, m));
         out.s = s;
       }
       return out;
@@ -545,6 +567,13 @@ export function transformItem(item: VectorItem, m: VectorMatrix, k = matrixScale
       };
     case 'r':
       return { ...item, m: multiplyMatrix(m, item.m) };
+    case 'c':
+      return { ...item, d: transformPathData(item.d, m), items: item.items.map((it) => transformItem(it, m, k)) };
+    case 'i': {
+      const out = { ...item, m: multiplyMatrix(m, item.m) };
+      item.radius && (out.radius = item.radius * k);
+      return out;
+    }
     case 't': {
       const [x, y] = applyMatrix(m, item.x, item.y);
       const ux = Math.cos(item.r || 0);
@@ -567,7 +596,7 @@ export function transformItem(item: VectorItem, m: VectorMatrix, k = matrixScale
       const w = (item.w || 1) * (ws / hs);
       Math.abs(w - 1) > 1e-3 ? (out.w = w) : delete out.w;
       // 定宽文字的框宽沿基线方向缩放
-      item.bw > 0 && (out.bw = item.bw * ws);
+      (item.bw || 0) > 0 && (out.bw = item.bw! * ws);
       return out;
     }
   }

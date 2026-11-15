@@ -7,7 +7,13 @@ import {
   VectorBox,
   VectorColor,
   VectorGeom,
+  VectorGradient,
+  VectorPaint,
+  isGradient,
+  isIdentity,
+  invertMatrix,
   VectorHatchItem,
+  VectorImageItem,
   VectorItem,
   VectorOp,
   VectorOpSize,
@@ -20,7 +26,7 @@ import {
 /**
  * 通用矢量图元（type: 'vector'）的解释器。
  *
- * 数据：pen.vector = { bbox, items }（见 models/vector/types.ts）。几何在局部坐标中，
+ * 数据：pen.vector = { bbox, items }（见 @meta2d/drawir）。几何在局部坐标中，
  * 绘制时把 bbox 映射到 pen 的矩形，所以缩放、拖拽图元都不需要改几何数据。
  *
  * 运行在 render / hover worker（OffscreenCanvas）和主线程（导出 SVG）中，只依赖纯数据。
@@ -71,6 +77,8 @@ interface DrawState {
   /** 图元线宽（世界坐标），供 lw: '$lw' 使用 */
   penLw: number;
   depth: number;
+  /** 进入 drawVector 时（映射到局部坐标之前）的变换：图元背景渐变、图案所在的坐标系 */
+  base?: DOMMatrix;
 }
 
 const pathCache = new WeakMap<VectorPathData, Path2D>();
@@ -148,6 +156,87 @@ function resolveColor(c: VectorColor | undefined, state: DrawState, fallback: 'f
   return c;
 }
 
+/** 填充 / 描边：渐变原样返回（着色模式下改用前景色），颜色同 resolveColor */
+function resolvePaint(c: VectorPaint | undefined, state: DrawState, fallback: 'fg' | 'none') {
+  if (isGradient(c)) {
+    return state.tint ? state.fg : c;
+  }
+  return resolveColor(c, state, fallback);
+}
+
+/** IR 渐变 → CanvasGradient（局部坐标 / 渐变空间），按渐变对象缓存 */
+const gradientCache = new WeakMap<VectorGradient, CanvasGradient>();
+
+function canvasGradient(ctx: Ctx, g: VectorGradient): CanvasGradient | undefined {
+  let cg = gradientCache.get(g);
+  if (cg) {
+    return cg;
+  }
+  const ok = (...v: number[]) => v.every(Number.isFinite);
+  if (g.type === 'radial') {
+    const r0 = Math.max(g.r0 || 0, 0);
+    const r1 = Math.max(g.r1 ?? 1, 0);
+    if (!ok(g.x0, g.y0, g.x1, g.y1, r0, r1)) return undefined;
+    cg = ctx.createRadialGradient(g.x0, g.y0, r0, g.x1, g.y1, r1);
+  } else {
+    if (!ok(g.x0, g.y0, g.x1, g.y1)) return undefined;
+    cg = ctx.createLinearGradient(g.x0, g.y0, g.x1, g.y1);
+  }
+  for (const st of g.stops || []) {
+    try {
+      cg.addColorStop(Math.min(1, Math.max(0, st.o)), st.c);
+    } catch {
+      // 无法解析的颜色
+    }
+  }
+  gradientCache.set(g, cg);
+  return cg;
+}
+
+/**
+ * 用 IR 渐变填充 / 描边路径。渐变坐标在渐变空间，g.m 把它映射到局部坐标：
+ * - 没有 m：直接在局部坐标中创建渐变；
+ * - 有 m：Path2D 按 m 的逆变换到渐变空间，再在 transform(m) 下绘制；
+ *   没有 Path2D 时当前路径已按构建时的变换固定，transform(m) 只影响渐变的解释，直接绘制即可。
+ * 描边线宽、虚线按 m 的缩放反向换算，保持局部坐标中的粗细。
+ */
+function paintGradient(ctx: Ctx, path: Path2D | undefined, g: VectorGradient, fill: boolean, rule?: CanvasFillRule) {
+  const cg = canvasGradient(ctx, g);
+  if (!cg) {
+    return;
+  }
+  ctx.save();
+  let target = path;
+  const m = g.m;
+  if (m && !isIdentity(m)) {
+    const inv = invertMatrix(m);
+    if (!inv) {
+      ctx.restore();
+      return;
+    }
+    if (path) {
+      target = new Path2D();
+      target.addPath(path, { a: inv[0], b: inv[1], c: inv[2], d: inv[3], e: inv[4], f: inv[5] });
+    }
+    ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    if (!fill) {
+      const k = matrixScale(m) || 1;
+      ctx.lineWidth /= k;
+      const dash = ctx.getLineDash?.();
+      dash?.length && ctx.setLineDash(dash.map((v) => v / k));
+    }
+  }
+  if (fill) {
+    ctx.fillStyle = cg;
+    target ? ctx.fill(target, rule) : ctx.fill(rule);
+  } else {
+    ctx.strokeStyle = cg;
+    target ? ctx.stroke(target) : ctx.stroke();
+  }
+  ctx.restore();
+}
+
+
 /** 虚线一个周期在屏幕上不足这么多像素时按实线画：看不出虚线，而且逐段描边非常慢 */
 const MIN_DASH_PERIOD_PX = 3;
 
@@ -187,10 +276,52 @@ function applyStroke(ctx: Ctx, s: VectorStyle | undefined, state: DrawState) {
   s?.join && (ctx.lineJoin = s.join);
 }
 
+/**
+ * 用画布坐标的渐变 / 图案绘制局部坐标的路径。
+ *
+ * 图元背景（线性 / 径向渐变、背景图）和渐变前景色由渲染器按图元框在画布坐标中创建，
+ * 而矢量几何在局部坐标中绘制（drawVector 先把 bbox 映射到图元框）。Canvas 的渐变、图案坐标
+ * 跟随绘制时的当前变换解释，直接 fill / stroke 会把画布坐标的渐变当成局部坐标，
+ * 整个图元落在渐变线的一端，只剩一种颜色。这里把路径变换回进入 drawVector 时的坐标系再绘制，
+ * 与原生图元的渐变完全一致；描边线宽、虚线按局部 → 画布的缩放换算。
+ *
+ * 不能使用 Path2D 或读不到变换（导出 SVG 等）时返回 false，由调用方按原方式绘制。
+ */
+function paintInBase(ctx: Ctx, path: Path2D | undefined, state: DrawState, fill: boolean, rule?: CanvasFillRule): boolean {
+  if (!path || !state.base) {
+    return false;
+  }
+  let rel: DOMMatrix;
+  try {
+    rel = state.base.inverse().multiply(ctx.getTransform());
+  } catch {
+    return false;
+  }
+  const world = new Path2D();
+  world.addPath(path, rel);
+  ctx.save();
+  ctx.setTransform(state.base);
+  if (fill) {
+    ctx.fill(world, rule);
+  } else {
+    const k = Math.sqrt(Math.abs(rel.a * rel.d - rel.b * rel.c)) || 1;
+    ctx.lineWidth *= k;
+    const dash = ctx.getLineDash?.();
+    dash?.length && ctx.setLineDash(dash.map((v) => v * k));
+    ctx.lineDashOffset *= k;
+    ctx.stroke(world);
+  }
+  ctx.restore();
+  return true;
+}
+
+/** 渐变、图案（非字符串颜色）需要在画布坐标中绘制 */
+const isPaint = (style: unknown) => !!style && typeof style !== 'string';
+
 function drawPathItem(ctx: Ctx, d: VectorPathData, s: VectorStyle | undefined, state: DrawState) {
   const fill = s?.fill;
   // 线宽跟随图元且图元线宽为 0：不描边（与 meta2d 原生图元「线宽 0 = 无边框」一致）
-  const stroke = s?.lw === ('$lw' as any) && state.penLw === 0 ? undefined : resolveColor(s?.stroke, state, 'fg');
+  const stroke = s?.lw === ('$lw' as any) && state.penLw === 0 ? undefined : resolvePaint(s?.stroke, state, 'fg');
   const path = preparePath(ctx, d, state);
   const alpha = s?.alpha;
   const oldAlpha = ctx.globalAlpha;
@@ -199,19 +330,25 @@ function drawPathItem(ctx: Ctx, d: VectorPathData, s: VectorStyle | undefined, s
   if (fill === '$bg') {
     for (const bg of state.bgs) {
       ctx.fillStyle = bg;
-      path ? ctx.fill(path, s?.rule) : ctx.fill(s?.rule);
+      (isPaint(bg) && paintInBase(ctx, path, state, true, s?.rule)) || (path ? ctx.fill(path, s?.rule) : ctx.fill(s?.rule));
     }
   } else {
-    const color = resolveColor(fill, state, 'none');
-    if (color) {
+    const color = resolvePaint(fill, state, 'none');
+    if (isGradient(color)) {
+      paintGradient(ctx, path, color, true, s?.rule);
+    } else if (color) {
       ctx.fillStyle = color;
-      path ? ctx.fill(path, s?.rule) : ctx.fill(s?.rule);
+      (isPaint(color) && paintInBase(ctx, path, state, true, s?.rule)) || (path ? ctx.fill(path, s?.rule) : ctx.fill(s?.rule));
     }
   }
   if (stroke) {
-    ctx.strokeStyle = stroke;
     applyStroke(ctx, s, state);
-    path ? ctx.stroke(path) : ctx.stroke();
+    if (isGradient(stroke)) {
+      paintGradient(ctx, path, stroke, false);
+    } else {
+      ctx.strokeStyle = stroke;
+      (isPaint(stroke) && paintInBase(ctx, path, state, false)) || (path ? ctx.stroke(path) : ctx.stroke());
+    }
   }
   alpha != undefined && (ctx.globalAlpha = oldAlpha);
 }
@@ -396,6 +533,119 @@ function drawHatch(ctx: Ctx, item: VectorHatchItem, state: DrawState) {
   ctx.restore();
 }
 
+// ---------------------------------------------------------------------------
+// 图片项（t: 'i'）：异步加载并缓存，加载完成后通知重绘
+// ---------------------------------------------------------------------------
+
+type VectorImageSource = CanvasImageSource & { width: number; height: number };
+
+interface VectorImageEntry {
+  img?: VectorImageSource;
+  failed?: boolean;
+}
+
+const imageCache = new Map<string, VectorImageEntry>();
+const imageListeners = new Set<(src: string) => void>();
+
+/** 监听矢量图元里的图片加载完成（渲染器据此重绘），返回取消监听的函数 */
+export function onVectorImageLoad(cb: (src: string) => void) {
+  imageListeners.add(cb);
+  return () => {
+    imageListeners.delete(cb);
+  };
+}
+
+function loadVectorImage(src: string): Promise<VectorImageSource> {
+  if (typeof Image !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      // data: / blob: 不需要跨域；其它地址按匿名跨域加载，否则画布被污染后不能导出图片
+      /^(data|blob):/i.test(src) || (img.crossOrigin = 'anonymous');
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = src;
+    });
+  }
+  // Worker：没有 Image，用 fetch + createImageBitmap
+  return fetch(src)
+    .then((r) => r.blob())
+    .then((b) => createImageBitmap(b));
+}
+
+/** 取已加载的图片；第一次取时开始加载，返回 undefined */
+export function getVectorImage(src: string): VectorImageSource | undefined {
+  let entry = imageCache.get(src);
+  if (!entry) {
+    entry = {};
+    imageCache.set(src, entry);
+    const e = entry;
+    loadVectorImage(src).then(
+      (img) => {
+        e.img = img;
+        imageListeners.forEach((cb) => cb(src));
+      },
+      () => {
+        e.failed = true;
+      },
+    );
+  }
+  return entry.img;
+}
+
+function drawImageItem(ctx: Ctx, item: VectorImageItem, img: VectorImageSource | undefined) {
+  if (!img || !item.src) {
+    return;
+  }
+  const m = item.m;
+  // 框在局部坐标中的宽高（单位正方形两条边经 m 后的长度）
+  const bw = Math.hypot(m[0], m[1]);
+  const bh = Math.hypot(m[2], m[3]);
+  const iw = img.width;
+  const ih = img.height;
+  if (!(bw > 0 && bh > 0 && iw > 0 && ih > 0)) {
+    return;
+  }
+  ctx.save();
+  ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+  item.alpha != undefined && (ctx.globalAlpha *= item.alpha);
+  if (item.radius > 0) {
+    // 单位正方形里的圆角：两个方向的缩放不同，用椭圆角
+    const rx = Math.min(item.radius / bw, 0.5);
+    const ry = Math.min(item.radius / bh, 0.5);
+    const H = Math.PI / 2;
+    ctx.beginPath();
+    ctx.moveTo(rx, 0);
+    ctx.lineTo(1 - rx, 0);
+    ctx.ellipse(1 - rx, ry, rx, ry, 0, -H, 0);
+    ctx.lineTo(1, 1 - ry);
+    ctx.ellipse(1 - rx, 1 - ry, rx, ry, 0, 0, H);
+    ctx.lineTo(rx, 1);
+    ctx.ellipse(rx, 1 - ry, rx, ry, 0, H, Math.PI);
+    ctx.lineTo(0, ry);
+    ctx.ellipse(rx, ry, rx, ry, 0, Math.PI, Math.PI + H);
+    ctx.closePath();
+    ctx.clip();
+  }
+  try {
+    if (item.fit === 'contain') {
+      const s = Math.min(bw / iw, bh / ih);
+      const dw = (iw * s) / bw;
+      const dh = (ih * s) / bh;
+      ctx.drawImage(img, (1 - dw) / 2, (1 - dh) / 2, dw, dh);
+    } else if (item.fit === 'cover') {
+      const s = Math.max(bw / iw, bh / ih);
+      const sw = bw / s;
+      const sh = bh / s;
+      ctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, 1, 1);
+    } else {
+      ctx.drawImage(img, 0, 0, 1, 1);
+    }
+  } catch {
+    // 图片解码失败、SVG 导出的模拟画布不支持该图片源
+  }
+  ctx.restore();
+}
+
 function drawItems(
   ctx: Ctx,
   items: VectorItem[],
@@ -412,6 +662,21 @@ function drawItems(
         break;
       case 'h':
         drawHatch(ctx, item, state);
+        break;
+      case 'c': {
+        // 裁剪（蒙版 / 容器内容裁剪）：内容只在裁剪路径内可见
+        if (state.depth >= MAX_DEPTH || !item.items.length) {
+          break;
+        }
+        const path = preparePath(ctx, item.d, state);
+        ctx.save();
+        path ? ctx.clip(path, item.rule) : ctx.clip(item.rule);
+        drawItems(ctx, item.items, { ...state, depth: state.depth + 1 }, resolve);
+        ctx.restore();
+        break;
+      }
+      case 'i':
+        drawImageItem(ctx, item, getVectorImage(item.src));
         break;
       case 'r': {
         if (state.depth >= MAX_DEPTH) {
@@ -468,6 +733,12 @@ export function drawVector(ctx: Ctx, pen: Pen, opts: VectorDrawOptions = {}) {
   if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
     return;
   }
+  let base: DOMMatrix | undefined;
+  try {
+    base = ctx.getTransform?.();
+  } catch {
+    // 导出 SVG 的 Canvas 模拟实现可能不支持 getTransform
+  }
   ctx.save();
   const ox = bbox.width > 0 ? inner.x : inner.x + inner.width / 2;
   const oy = bbox.height > 0 ? inner.y : inner.y + inner.height / 2;
@@ -507,6 +778,7 @@ export function drawVector(ctx: Ctx, pen: Pen, opts: VectorDrawOptions = {}) {
       tint: !!pen.vectorTint,
       penLw,
       depth: 0,
+      base,
     },
     opts.resolve || getVector,
   );
