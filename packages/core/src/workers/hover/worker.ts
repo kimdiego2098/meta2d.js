@@ -4,6 +4,7 @@ import { resetVectors, setVectors } from '../../models/vector/store';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
   Rect,
+  canConnectAnchor,
   Point,
   Pen,
   flipRender,
@@ -586,7 +587,7 @@ function onDrawingLine(e: MessageEvent) {
     return;
   }
 
-  if (hoverAnchor && e.data.point) {
+  if (hoverAnchor && e.data.point && canConnectAnchor(hoverAnchor, !drawingLine || dragAnchorType === DragAnchorType.From)) {
     e.data.point.host = hover;
     // 吸附几何与连接引用一并回传，主线程拾取回执延迟不能把实际锚点保存为自由端。
     e.data.point.connectedPen = hover.id;
@@ -1073,6 +1074,7 @@ function onDragLineAnchorCp1(e: MessageEvent) {
       action: WorkerMessage.DrawingLine,
       drawingSession,
       pen: activeLine,
+      controlPointDrag: true,
     });
 
     drawingLine = undefined;
@@ -1124,6 +1126,7 @@ function onDragLineAnchorCp2(e: MessageEvent) {
       action: WorkerMessage.DrawingLine,
       drawingSession,
       pen: activeLine,
+      controlPointDrag: true,
     });
 
     drawingLine = undefined;
@@ -2031,6 +2034,20 @@ function onEsc(e: MessageEvent) {
       rollback: true,
     });
   } else {
+    // 完成绘制时临时线已进入 activePens；拒绝后必须一起移除，避免后续交互继续引用它。
+    const discardedLine = drawingLine || activeLine;
+    if (discardedLine && !discardedLine.id) {
+      activePens = activePens?.filter((pen) => pen !== discardedLine);
+      if (!activePens?.length) {
+        activePens = undefined;
+        activeBoundary = undefined;
+      }
+      if (hover === discardedLine) {
+        hover = undefined;
+        hoverBoundary = undefined;
+        hoverAnchor = undefined;
+      }
+    }
     activeLine = undefined;
   }
 

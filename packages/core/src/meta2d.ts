@@ -59,8 +59,6 @@ import {
   beforeUpdateFns,
   changeThemeFns,
   calcLineRect,
-  canTransformSelection,
-  ControlPointType,
   dealData,
   destroyFns,
   dragoverFns,
@@ -92,7 +90,6 @@ import {
   calcTextLines,
   getTextLayoutWidth,
   getTextLayoutHeight,
-  hasTextContent,
   isTextOverflowAllowed,
   getFont,
   TextAligns,
@@ -118,13 +115,14 @@ import {
   InputMode,
   Event,
   VectorGeom,
+  setVectors,
   collectVectorRefs,
 } from './models';
 import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
 import { getLocalVars, getter, s8 } from './utils';
 
 import { penDefines } from './diagrams';
-import { defaultAnchorFn, elideDefaultAnchors } from './diagrams/base';
+import { elideDefaultAnchors } from './diagrams/base';
 import { baseElementDefines } from './diagrams/base/elements';
 import { initializeMeta2d } from './diagrams/initializer';
 
@@ -159,9 +157,6 @@ const ProgressiveChunk = 2500;
 const ProgressiveInflight = 2;
 /** calc 的首屏回话等不到时，过多久照样开始补后批（ms） */
 const ProgressiveStartTimeout = 1500;
-
-/** 连线路径和固定边距共同决定外框，样式变更也必须同步拾取网格与局部重绘区域。 */
-const LineBoundsProps = ['lineWidth', 'fromArrow', 'toArrow', 'fromArrowSize', 'toArrowSize', 'lineSmooth', 'type', 'close'];
 
 /**
  * setValue 队列的差量条目（见 Meta2d.valsToPens 的 partial）。
@@ -210,9 +205,6 @@ function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
 function canPartialPatch(pen: Pen) {
   return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
 }
-
-/** 这些作者属性会改变控制点反馈，纯样式补丁不需要刷新选中层。 */
-const selectionControlKeys = new Set(['locked', 'disableSize', 'disableRotate', 'disableAnchor', 'textAutoSize']);
 
 const WindowResizeLayoutStyles = ['flex', 'width', 'height', 'box-sizing'] as const;
 const WindowResizeDisplayStyles = ['visibility', 'pointer-events'] as const;
@@ -334,8 +326,8 @@ export class Meta2d extends HTMLElement {
   lineType = 'curve';
   /** 当前正在创建或重连的连线类型，避免已有连线被全局 lineType 覆盖。 */
   drawingLineType?: string;
-  /** 绘制会话跨线程单调递增，已取消操作的异步校验不能写入后继草稿或文档。 */
-  drawingSession = 0;
+  /** 重绘已有连线起点时为 true，跨多次点击保留方向。 */
+  drawingLineDragFrom = false;
   /** 画线过程中空格切换前的操作线型；一条线结束时清理（见 meta2d-keyevent restoreDrawingLineType） */
   drawingLineTypeBefore?: string;
   /** 按 O 进入正交连线模式前的 lineType；退出连线模式时还原 */
@@ -504,7 +496,7 @@ export class Meta2d extends HTMLElement {
     super();
 
     // 声明式使用时也要报告失败，同时保留 ready 的拒绝状态供调用方处理。
-    void this.ready.catch((error) => console.warn('Canvas resource initialization failed:', error));
+    void this.ready.catch((error) => console.warn('画布资源初始化失败：', error));
 
     this.attachShadow({ mode: 'open' });
 
@@ -1001,7 +993,7 @@ export class Meta2d extends HTMLElement {
         });
       }
     } catch (e) {
-      console.error('Failed to register diagram library:', e);
+      console.error('注册图形库错误：', e);
     }
   }
 
@@ -1240,7 +1232,6 @@ export class Meta2d extends HTMLElement {
   };
 
   open(data?: Meta2dData) {
-    this.drawingSession++;
     // 输入中换数据：先退出输入，否则之后失焦触发的 exitTextInput 会去读已不存在的图元
     this.cancelTextInput();
     this.clearComponentElements();
@@ -1302,6 +1293,7 @@ export class Meta2d extends HTMLElement {
     const animatePens = dealData(this.data.pens, this.penMap);
     this.initMessageEvents();
     this.data.paths && getPathBBoxs(this.data.paths);
+    setVectors(this.data.vectors);
     // 项目初始化函数
     if (this.data.initJs?.trim()) {
       try {
@@ -1577,7 +1569,7 @@ export class Meta2d extends HTMLElement {
       try {
         destroyFns[pen.type]?.call(this, pen);
       } catch (e) {
-        console.warn('Failed to destroy HTML pen:', pen, e);
+        console.warn('销毁 HTML 图元失败：', pen, e);
       }
     }
 
@@ -1590,7 +1582,7 @@ export class Meta2d extends HTMLElement {
           instance.destroy();
         }
       } catch (e) {
-        console.warn('Failed to destroy HTML pen instance:', id, e);
+        console.warn('销毁 HTML 图元实例失败：', id, e);
       }
     });
     this.componentInstanceMap.clear();
@@ -2032,7 +2024,6 @@ export class Meta2d extends HTMLElement {
       options: o,
     });
 
-    this.clearUnavailableTransformPick();
     if (o.anchorMode & AnchorMode.Drawline) {
       this.topElement.style.cursor = `crosshair`;
     } else if (o.anchorMode & AnchorMode.Pencil) {
@@ -2083,6 +2074,7 @@ export class Meta2d extends HTMLElement {
       return;
     }
     this.data.vectors = { ...(this.data.vectors || {}), ...vectors };
+    setVectors(vectors);
     this.renderWorker.postMessage({ action: WorkerMessage.AddVectors, vectors });
     this.hoverWorker.postMessage({ action: WorkerMessage.AddVectors, vectors });
     if (broadcast && this.collaborate) {
@@ -2696,11 +2688,10 @@ export class Meta2d extends HTMLElement {
       partial: !!queued?.partial,
     });
 
-    // 选中图元的控制点限制变化后，即使边界不变也要更新选中层。
+    // 如果 locked 属性被修改，且该图元在 activePens 中，需要通知 hoverWorker 更新
     if (this.options.mode && this.activePens?.length) {
-      const controlsChanged = this.activePens.some((pen) => pen.patchFlag & PatchFlag.Controls);
-      if (controlsChanged) {
-        this.clearUnavailableTransformPick();
+      const LockedUpdate = this.activePens.some((pen) => pen.patchFlag & PatchFlag.Lock);
+      if (LockedUpdate) {
         this.hoverWorker.postMessage({
           action: WorkerMessage.Active,
           activePens: this.activePens,
@@ -3024,16 +3015,11 @@ export class Meta2d extends HTMLElement {
           break;
         }
       }
-      const lineBoundsChanged = pen.category === PenCategory.Line && val &&
-        LineBoundsProps.some((key) => Object.hasOwn(val, key) && val[key] !== pen[key]);
-      if (lineBoundsChanged) {
-        patchFlag |= PatchFlag.Rect;
-      }
       if (val && (val as any).index != undefined) {
         patchFlag |= PatchFlag.Index;
       }
 
-      // 差量条目的格式由几何是否变化决定，锁定状态可以同时携带独立标记。
+      // 在 locked 把 patchFlag 改写成 Lock 之前记下：差量条目的格式看的是「几何改没改」
       const geometry = (patchFlag & PatchFlag.Rect) !== 0;
       const usePartial = !!partial && canPartialPatch(pen) && !recursiveFlipIds.has(pen.id);
       // 差量的旧值：不动几何时只要改动键的旧值（下面键循环里填）+ index（主线程判断图层是否变化）；
@@ -3045,6 +3031,7 @@ export class Meta2d extends HTMLElement {
           : ({ id: pen.id, type: pen.type, index: pen.index, patchFlag } as Pen);
       pen.__val = val;
       let style: boolean;
+      let interactive: InteractiveType;
       for (const k in val) {
         if (k.indexOf('.') === -1) {
           oldPen[k] = pen[k];
@@ -3058,10 +3045,13 @@ export class Meta2d extends HTMLElement {
             k === 'textActiveColor'
           ) {
             style = true;
+            if (pen[k]) {
+              interactive |= InteractiveType.Style;
+            }
           }
 
-          if (selectionControlKeys.has(k) && oldPen[k] !== pen[k]) {
-            patchFlag |= PatchFlag.Controls;
+          if (k === 'locked') {
+            patchFlag = PatchFlag.Lock;
           }
           continue;
         }
@@ -3077,8 +3067,9 @@ export class Meta2d extends HTMLElement {
       }
 
       if (
+        geometry &&
         pen.category === PenCategory.Line &&
-        (Array.isArray(val?.anchors) || lineBoundsChanged) &&
+        Array.isArray(val?.anchors) &&
         pen.anchors?.length >= 2
       ) {
         calcLineRect(pen);
@@ -3123,11 +3114,10 @@ export class Meta2d extends HTMLElement {
         }
       }
 
-      // 显式交互标记由调用方持有；自动样式位必须同时考虑文字和轮廓的六种颜色。
-      if (style && !Object.prototype.hasOwnProperty.call(val, 'interactive')) {
-        if (pen.hoverColor || pen.hoverBackground || pen.activeColor || pen.activeBackground || pen.textHoverColor || pen.textActiveColor) {
+      if (style) {
+        if (interactive & InteractiveType.Style) {
           pen.interactive |= InteractiveType.Style;
-        } else if (pen.interactive !== undefined) {
+        } else if (!pen.hoverColor && !pen.hoverBackground && !pen.activeColor && !pen.activeBackground) {
           pen.interactive &= ~InteractiveType.Style;
         }
       }
@@ -3550,7 +3540,7 @@ export class Meta2d extends HTMLElement {
     let targets = pens?.length ? pens : this.activePens;
     targets = targets?.filter((pen) => !pen.parentId && !pen.locked && pen.visible !== false);
     if (!targets?.length || targets.length < 2) {
-      console.warn('Grouping requires at least two unlocked pens');
+      console.warn('组合至少需要两个未锁定的图元');
       return;
     }
 
@@ -3585,8 +3575,6 @@ export class Meta2d extends HTMLElement {
       children: childIds,
       showChild: showChild,
     };
-    // 新组合与重开使用同一份默认锚点，首次保存不能缺少下一次加载才补出的连接位置。
-    groupPen.anchors = defaultAnchorFn(groupPen);
 
     // 层级：group 在前、成员块随后，收拢到最上层成员所在的位置（.docs/pen-layer-order.md §5.5）
     const plan = planGroup(this.penMap, groupPen, targets);
@@ -3630,7 +3618,7 @@ export class Meta2d extends HTMLElement {
       (pen) => pen.type === 'group' && !pen.parentId && !pen.locked && pen.visible !== false,
     );
     if (!groupPens?.length) {
-      console.warn('No group available to ungroup');
+      console.warn('没有可解组的组合');
       return;
     }
 
@@ -3644,8 +3632,7 @@ export class Meta2d extends HTMLElement {
       for (const childId of pen.children) {
         const childPen = this.penMap.get(childId);
         if (childPen) {
-          // 解组撤销必须显式恢复父级，稀疏几何快照默认不包含结构归属。
-          beforeUpdate.push(patchClone(childPen, { parentId: childPen.parentId }));
+          beforeUpdate.push(patchClone(childPen));
           update.push(patchClone(childPen, { parentId: undefined }));
           childPens.push(childPen);
         }
@@ -3728,30 +3715,19 @@ export class Meta2d extends HTMLElement {
       return;
     }
 
-    // 编辑器的显式选区用于属性查看及解除锁定、隐藏；运行态仍只接受可操作图元。
-    pens = pens?.filter((pen) => this.options.mode === Mode.Edit || (!pen.locked && pen.visible !== false));
+    pens = pens?.filter((pen) => !pen.locked && pen.visible !== false);
 
     if (pens) {
       if (pens.length === 1) {
         this.activePens = pens;
       } else {
-        // 只移除已选祖先覆盖的后代，不丢弃其他分支中显式选择的子图元。
+        // 移除子图元
         this.activePens = [];
-        const selectedIds = new Set(pens.map((pen) => pen.id));
-        const addedIds = new Set<string>();
         for (const p of pens) {
           const pen = this.penMap.get(p.id);
-          if (!pen || addedIds.has(pen.id)) continue;
-          let parentId = pen.parentId;
-          // 非法父子环不能阻塞主线程；有效关系只沿当前分支查找已选祖先。
-          const visited = new Set([pen.id]);
-          while (parentId && !selectedIds.has(parentId) && !visited.has(parentId)) {
-            visited.add(parentId);
-            parentId = this.penMap.get(parentId)?.parentId;
+          if (pen && !pen.parentId) {
+            this.activePens.push(pen);
           }
-          if (parentId && selectedIds.has(parentId)) continue;
-          addedIds.add(pen.id);
-          this.activePens.push(pen);
         }
       }
     } else if (!activeBoundary) {
@@ -3770,8 +3746,7 @@ export class Meta2d extends HTMLElement {
   }
 
   selectAll(invert = false) {
-    // 全选与框选遵循同一拾取范围，不能把显式观察的锁定、隐藏图元加入批量操作。
-    const allPens = Array.from(this.penMap.values()).filter((pen) => !pen.parentId && !pen.locked && pen.visible !== false);
+    const allPens = Array.from(this.penMap.values());
     if (!invert) {
       this.active(allPens);
       return;
@@ -3938,15 +3913,6 @@ export class Meta2d extends HTMLElement {
     this.topElement.style.cursor = 'default';
     this.hoverWorker.postMessage({ action: WorkerMessage.Magnifier, clear: true });
     return result;
-  }
-
-  /** 画布或图元禁止变换时立即清理上次命中的手柄，避免等下一次鼠标移动。 */
-  private clearUnavailableTransformPick() {
-    if ((this.hoverType === HoverType.Resize && !canTransformSelection(this.activePens, this.options, ControlPointType.Size)) ||
-        (this.hoverType === HoverType.Rotate && !canTransformSelection(this.activePens, this.options, ControlPointType.Rotate))) {
-      this.hoverType = HoverType.None;
-      if (this.options.anchorMode < AnchorMode.Drawline) this.topElement.style.cursor = 'default';
-    }
   }
 
   updateController() {
@@ -4217,13 +4183,13 @@ export class Meta2d extends HTMLElement {
       this.inputElement.style.whiteSpace = 'pre-wrap';
     }
 
-    if (hasTextContent(pen)) {
+    if (pen.text) {
       this.inputElement.style.border = '1px solid #1890ff80';
     } else {
       this.inputElement.style.border = 'none';
     }
 
-    const initialText = pen.text == null ? '' : String(pen.text);
+    const initialText = pen.text || '';
     this.inputElement.innerText = numberInput
       ? normalizeNumberInput(initialText)
       : pen.textWrap === TextWrap.Nowrap
@@ -4504,10 +4470,8 @@ export class Meta2d extends HTMLElement {
         elem.style.transform = `rotateZ(180deg)`;
       }
     }
-    // DOM与Canvas使用同一份原生层序；几何局部补丁没有index时读取当前图元。
-    const index = val.index ?? this.penMap.get(val.id)?.index;
-    if (index !== undefined) {
-      elem.style.zIndex = index.toString();
+    if (val.zIndex !== undefined) {
+      elem.style.zIndex = val.zIndex.toString();
     }
     if (val.locked || this.options.mode === Mode.Run) {
       elem.style.userSelect = 'initial';
@@ -4747,7 +4711,6 @@ export class Meta2d extends HTMLElement {
   }
 
   private dispose() {
-    this.drawingSession++;
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.resizeFrame && cancelAnimationFrame(this.resizeFrame);
