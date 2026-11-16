@@ -297,6 +297,8 @@ async function onRegisterPen(e: MessageEvent) {
       edgeFns[item.type] = item.edgeFn;
     }
   }
+  // 几何扩展登记完才回执，首份文档不得抢先使用默认拾取规则。
+  self.postMessage({ action: WorkerMessage.RegisterPen, path: e.data.path });
 }
 
 function makePen(pen: Pen) {

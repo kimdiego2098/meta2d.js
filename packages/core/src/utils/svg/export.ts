@@ -493,8 +493,8 @@ function renderPen(ctx: SvgContext, meta2d: Meta2d, pen: Pen, assets: SvgAssets)
 
     if (pen.pathId) {
       renderSvgPath(ctx, meta2d, pen);
-    } else if (pen.type === 'vector') {
-      // canvas2svg 不支持 Path2D，逐条指令写入；共享几何直接取文档数据
+    } else if (pen.type === 'vector' && !getSvgDraw(meta2d, pen.type)) {
+      // 注册绘制器拥有图片与共享几何的解析合同；默认矢量直接使用文档几何并逐条写入路径。
       drawVector(ctx, pen, { cache: false, resolve: (id) => meta2d.data.vectors?.[id] });
     } else {
       const draw = getSvgDraw(meta2d, pen.type);

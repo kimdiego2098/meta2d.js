@@ -229,6 +229,8 @@ async function onRegisterPen(e: MessageEvent) {
       penDraws[item.type] = item.draw;
     }
   }
+  // 只有绘制器已登记才能确认就绪，模块预载完成不能替代悬停层注册。
+  self.postMessage({ action: WorkerMessage.RegisterPen, path: e.data.path });
 }
 
 function onData(e: MessageEvent) {

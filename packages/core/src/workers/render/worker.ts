@@ -1,6 +1,6 @@
 import { PlayState, WorkerMessage } from '../../types';
 import { penDefines } from '../../diagrams';
-import { setVectors } from '../../models/vector/store';
+import { resetVectors, setVectors } from '../../models/vector/store';
 import { onVectorImageLoad } from '../../diagrams/base/vector';
 import { fillDefaultAnchors } from '../../diagrams/base';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
@@ -162,6 +162,27 @@ let lineAnimationDraws: {
 };
 
 let animateTimer: number | null = null;
+/** 宿主不可见时暂停原生 GIF 节拍，消息仍持续更新当前文档状态。 */
+let renderActive = true;
+
+/** 宿主恢复时从当前帧重新计时，避免隐藏期间追帧或重复启动动画循环。 */
+export function setRenderActive(active: boolean) {
+  if (destoryed || renderActive === active) {
+    return;
+  }
+  renderActive = active;
+  if (!active) {
+    cancalAnimation();
+    return;
+  }
+  const now = performance.now();
+  for (const player of Object.values(gifPlayers)) {
+    player.lastTime = now;
+  }
+  if (!animateTimer && Object.values(gifPlayers).some((player) => player.play)) {
+    animateTimer = requestAnimationFrame(animate);
+  }
+}
 
 if (typeof structuredClone === 'undefined') {
   globalThis.structuredClone = deepClone;
@@ -248,13 +269,13 @@ self.onmessage = (e: MessageEvent) => {
     action !== WorkerMessage.Init &&
     action !== WorkerMessage.Data &&
     action !== WorkerMessage.Destory &&
-    action !== WorkerMessage.FontLoad
+    action !== WorkerMessage.FontLoad &&
+    action !== WorkerMessage.RegisterPen
   ) {
     if (
       !dataGeneration &&
       renderCanvas &&
-      action !== WorkerMessage.Option &&
-      action !== WorkerMessage.RegisterPen
+      action !== WorkerMessage.Option
     ) {
       createRenderContext();
       resetRender();
@@ -375,7 +396,7 @@ async function onRegisterPen(e: MessageEvent) {
     }
   }
 
-  if (penMap.size && inViewPenIds?.length) {
+  if (ctx && penMap.size && inViewPenIds?.length) {
     // 如果已经有图元了，触发全量重绘以应用新注册的绘制函数
     resetRender();
     patchPens = [];
@@ -385,10 +406,9 @@ async function onRegisterPen(e: MessageEvent) {
     });
     renderPens(ctx);
     patchPens = [];
-
-    // 通知主线程注册完成
-    self.postMessage({ action: WorkerMessage.RegisterPen });
   }
+  // 空画布也须确认实际登记完成，宿主才能在首份文档前等待绘制器就绪。
+  self.postMessage({ action: WorkerMessage.RegisterPen, path: e.data.path });
 }
 
 function onData(e: MessageEvent) {
@@ -401,8 +421,9 @@ function onData(e: MessageEvent) {
 
   cancalAnimation();
 
-  setVectors(e.data.data.vectors);
   if (e.data.data.pens) {
+    // 完整文档替换共享几何，缺失定义不能继续引用上一页的路径。
+    resetVectors(e.data.data.vectors);
     data = e.data.data;
     // 主线程没发的默认锚点（见 elideDefaultAnchors）
     fillDefaultAnchors(data.pens, e.data.defaultAnchors);
@@ -424,6 +445,7 @@ function onData(e: MessageEvent) {
     activeMap = undefined;
   } else {
     // 设置数据选项
+    setVectors(e.data.data.vectors);
     Object.assign(data, e.data.data);
   }
 
@@ -2032,7 +2054,7 @@ function onGifFetched(e: MessageEvent) {
     };
   }
 
-  if (!animateTimer) {
+  if (renderActive && !animateTimer) {
     animateTimer = requestAnimationFrame(animate);
   }
 }
@@ -2742,7 +2764,7 @@ export function renderIcon(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
 let lastGifTick = 0;
 
 function animate() {
-  if (destoryed) {
+  if (destoryed || !renderActive) {
     return;
   }
 
