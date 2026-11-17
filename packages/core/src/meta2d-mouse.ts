@@ -8,6 +8,9 @@ import { dispatchEvent } from './meta2d-event';
 import {
   calcRotate,
   canConnectAnchor,
+  canTransformSelection,
+  canUsePenAnchors,
+  ControlPointType,
   dropFns,
   EventType,
   getAllChildren,
@@ -121,10 +124,12 @@ export class HoverTypeHandler {
   }
 
   private handleRotateDown(): boolean {
-    if (hasDisableRotatePen(this.parent.activePens)) {
+    if (!this.parent.activeBoundary || !canTransformSelection(this.parent.activePens, this.parent.options, ControlPointType.Rotate)) {
       return true;
     }
 
+    // 手势类型归按下时刻所有，几何补丁清空悬浮拾取后仍须完成同一次变换及历史。
+    this.parent.mousedown.transformType = HoverType.Rotate;
     this.parent.beforeBoundary = structuredClone(this.parent.activeBoundary);
     this.parent.lastRotate = this.parent.activeBoundary.rotate || 0;
 
@@ -146,9 +151,11 @@ export class HoverTypeHandler {
   }
 
   private handleResizeDown(): boolean {
-    if (hasDisableSizePen(this.parent.activePens)) {
+    if (!this.parent.activeBoundary || !canTransformSelection(this.parent.activePens, this.parent.options, ControlPointType.Size)) {
       return true;
     }
+    // 缩放期间的拾取快照可以失效，已开始的手势不能随悬浮状态一起丢失。
+    this.parent.mousedown.transformType = HoverType.Resize;
     this.parent.beforeBoundary = structuredClone(this.parent.activeBoundary);
     return true;
   }
@@ -159,7 +166,10 @@ export class HoverTypeHandler {
 
   private handleLineAnchorDown(): boolean {
     if (!this.parent.options.mode) return false;
+    // 拾取回包可能早于属性提交；锚点拖动必须校验当前作者图元。
+    if (!canUsePenAnchors(this.parent.penMap.get(this.parent.hover?.id)) || !this.parent.hoverAnchor) return true;
 
+    this.parent.drawingSession++;
     this.parent.hoverWorker.postMessage({ action: WorkerMessage.ActiveAnchor, cp: this.parent.hoverCp });
     this.parent.calcWorker.postMessage({ action: WorkerMessage.ActiveAnchor });
 
@@ -226,6 +236,16 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
   this.mousedown.offsetX = e.offsetX;
   this.mousedown.offsetY = e.offsetY;
 
+  // 中键只移动视口，不进入图元选择、连线或运行操作；运行页的禁止移动仍优先生效。
+  if (e.button === 1) {
+    if (this.interactionStateMachine.state === InteractionMode.None && !(this.options.mode === Mode.Run && this.data.disableTranslate)) {
+      this.interactionStateMachine.transition(InteractionMode.CanvasTranslate);
+    } else {
+      this.mousedown = undefined;
+    }
+    return;
+  }
+
   // 1. 连线中鼠标按下：新增锚点、完成连线等
   if (handleDrawingLineDown.call(this)) {
     return;
@@ -270,7 +290,7 @@ function handleEditAnchorDown(this: Meta2d): boolean {
   }
 
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor) {
+  if (!canUsePenAnchors(pen)) {
     return true;
   }
 
@@ -458,7 +478,7 @@ function getAnchorPoint(pen: Pen, point: Point): Point {
  */
 function persistDynamicAnchor(this: Meta2d): Point | undefined {
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor || !this.hoverAnchor) {
+  if (!canUsePenAnchors(pen) || !this.hoverAnchor) {
     return;
   }
 
@@ -520,11 +540,12 @@ function startDrawingLineFromHoverAnchor(this: Meta2d): boolean {
   if (!canConnectAnchor(this.hoverAnchor, true)) return true;
   const anchor = persistDynamicAnchor.call(this);
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor || !anchor) {
+  if (!canUsePenAnchors(pen) || !anchor) {
     return true;
   }
 
   if (!canConnectAnchor(anchor, true)) return true;
+  this.drawingSession++;
   this.drawingLineDragFrom = false;
   this.drawingLineFrom = anchor.id ? { penId: pen.id, anchorId: anchor.id } : undefined;
   this.drawingLineTo = undefined;
@@ -537,6 +558,7 @@ function startDrawingLineFromHoverAnchor(this: Meta2d): boolean {
 
   this.hoverWorker.postMessage({
     action: WorkerMessage.DrawingLine,
+    drawingSession: this.drawingSession,
     lineType: this.drawingLineType,
     point: { x: this.mousedown.x, y: this.mousedown.y },
   });
@@ -632,6 +654,7 @@ function handleDrawinglineReady(this: Meta2d): boolean {
     }
 
     // 转换到绘制线条交互模式
+    this.drawingSession++;
     this.interactionStateMachine.transition(InteractionMode.DrawingLineReady);
     this.drawingLineFrom = undefined;
     this.drawingLineTo = undefined;
@@ -646,12 +669,14 @@ function handleDrawinglineReady(this: Meta2d): boolean {
     // 向悬停工作线程发送绘制线条的消息
     this.hoverWorker.postMessage({
       action: WorkerMessage.DrawingLine,
+      drawingSession: this.drawingSession,
       lineType: this.drawingLineType,
       point: { x: this.mousedown.x, y: this.mousedown.y },
     });
 
     return true;
   } else if (this.options.anchorMode & AnchorMode.Pencil) {
+    this.drawingSession++;
     this.interactionStateMachine.transition(InteractionMode.DrawingPencil);
 
     if (this.activePens?.length) {
@@ -660,6 +685,7 @@ function handleDrawinglineReady(this: Meta2d): boolean {
 
     this.hoverWorker.postMessage({
       action: WorkerMessage.DrawingPencil,
+      drawingSession: this.drawingSession,
       point: { x: this.mousedown.x, y: this.mousedown.y },
     });
 
@@ -673,7 +699,7 @@ function handleDrawinglineReady(this: Meta2d): boolean {
  * 处理右键点击
  */
 function handleRightClickDown(this: Meta2d): void {
-  // 拖拽画布
+  // 等待右键松开后显示菜单，右键不承担画布平移。
   if (this.interactionStateMachine.state === InteractionMode.None) {
     this.interactionStateMachine.transition(InteractionMode.CanvasMouseRightDown);
   }
@@ -1073,10 +1099,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
       return;
 
     case InteractionMode.CanvasMouseRightDown:
-      // Run 模式下禁止平移画布
-      if (!(this.options.mode === Mode.Run && this.data.disableTranslate)) {
-        this.interactionStateMachine.transition(InteractionMode.CanvasTranslate);
-      }
+      // 右键保持菜单等待状态，移动鼠标也不能把菜单手势转换成视口拖动。
       return;
     case InteractionMode.CanvasTranslate:
     case InteractionMode.CanvasDragPens:
@@ -1087,7 +1110,8 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
   }
 
   // 处理 hoverType
-  if (this.hoverType && this.mousedown && e.buttons !== 0) {
+  const hoverType = this.mousedown?.transformType ?? this.hoverType;
+  if (hoverType && this.mousedown && e.buttons !== 0) {
     // 第六十七轮：按帧合并。实测多选 50+ 缩放 / 旋转：这一步每次 6.5ms（p95 9.5ms）、5 秒 4027 次 = 26.3s 的活
     // ⇒ 主线程超额 5 倍，Patch 发出前就排了 ~19s（main:patch:age）——「框跟得上、图元慢半拍」的真正来源。
     // 一帧内的多次移动只有最后的结果会被看见：缩放按逻辑坐标增量算 ⇒ 增量累加；旋转按绝对鼠标位置算 ⇒ 取最新。
@@ -1095,7 +1119,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
     const prev = this.pendingHoverMove;
     const scale = this.data.scale || 1;
     this.pendingHoverMove = {
-      type: this.hoverType,
+      type: hoverType,
       dx: (prev ? prev.dx : 0) + e.movementX / scale,
       dy: (prev ? prev.dy : 0) + e.movementY / scale,
     };
@@ -1146,7 +1170,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
     if (this.editingAnchor) {
       const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
       const editingAnchor =
-        pen && !pen.locked && !pen.disableAnchor
+        canUsePenAnchors(pen)
           ? pen.category === PenCategory.Line
             ? this.hoverLinePoint || null
             : { x: this.mousePos.x, y: this.mousePos.y }
@@ -1187,6 +1211,7 @@ function handleDrawingLineDragMove(this: Meta2d): void {
   this.drawingLineType = this.activePens[0].type;
   this.hoverWorker.postMessage({
     action: WorkerMessage.DrawingLine + (isDragFrom ? 1 : 2),
+    drawingSession: this.drawingSession,
     lineType: this.drawingLineType,
     point: { x: this.mousePos.x, y: this.mousePos.y, temp: true },
     texts: getAllChildren(this.penMap, this.hover),
@@ -1215,6 +1240,7 @@ function handleDrawingLineDragAnchorReady(this: Meta2d): void {
 
   this.hoverWorker.postMessage({
     action: WorkerMessage.DragLineAnchor,
+    drawingSession: this.drawingSession,
     texts: getAllChildren(this.penMap, this.hover),
     lineType: this.activePens[0].type,
     dragAnchorType: getDragAnchorType.call(this),
@@ -1313,6 +1339,15 @@ export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
   // 同理：缩放 / 旋转攒着的最后一帧先做掉
   flushHoverMove.call(this);
 
+  // 中键松开只结束视口手势，不能向悬停图元补发鼠标操作或放置缓存图元。
+  if (this.mousedown?.button === 1) {
+    if (this.interactionStateMachine.state === InteractionMode.CanvasTranslate) {
+      this.interactionStateMachine.transition(InteractionMode.None);
+    }
+    this.mousedown = undefined;
+    return;
+  }
+
   if (this.interactionStateMachine.state === InteractionMode.CanvasMagnifier) {
     return;
   }
@@ -1388,7 +1423,7 @@ export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
       if (this.mousedown && (point.x !== this.mousedown.x || point.y !== this.mousedown.y)) {
         this.modeDoneFns[this.interactionStateMachine.state] &&
           this.modeDoneFns[this.interactionStateMachine.state].call(this, point);
-        this.hoverTypeHandler.onMouseUp(this.hoverType, this, point, e);
+        this.hoverTypeHandler.onMouseUp(this.mousedown.transformType ?? this.hoverType, this, point, e);
       }
       // 仅当不是 None 状态时才转换
       if (this.interactionStateMachine.state !== InteractionMode.None) {
@@ -1991,7 +2026,7 @@ export function dragPensDone(
 }
 
 export function rotatePens(this: Meta2d, logAction?: boolean) {
-  if (hasDisableRotatePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Rotate)) {
     return;
   }
 
@@ -2047,12 +2082,12 @@ export function rotatePens(this: Meta2d, logAction?: boolean) {
 }
 
 export function rotatePensDone(this: Meta2d, e: { x: number; y: number }) {
-  if (hasDisableRotatePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Rotate)) {
     this.lastBeforeUpdate = undefined;
     return;
   }
 
-  rotatePens.call(this, e, true);
+  rotatePens.call(this, true);
   this.lastBeforeUpdate = undefined;
 
   // 通知calc计算局部重绘pens
@@ -2073,7 +2108,7 @@ export function rotatePensDone(this: Meta2d, e: { x: number; y: number }) {
 }
 
 export function resizePens(this: Meta2d, logAction?: boolean) {
-  if (hasDisableSizePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Size)) {
     return;
   }
 
@@ -2227,12 +2262,12 @@ function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], upda
 }
 
 export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {
-  if (hasDisableSizePen(this.activePens)) {
+  if (!canTransformSelection(this.activePens, this.options, ControlPointType.Size)) {
     this.lastBeforeUpdate = undefined;
     return;
   }
 
-  resizePens.call(this, e, true);
+  resizePens.call(this, true);
 
   // 通知calc计算局部重绘pens
   const activePens = [];
@@ -2250,14 +2285,6 @@ export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {
   });
 
   this.lastBeforeUpdate = undefined;
-}
-
-function hasDisableSizePen(pens: Pen[] = []) {
-  return pens.some((pen) => pen.disableSize);
-}
-
-function hasDisableRotatePen(pens: Pen[] = []) {
-  return pens.some((pen) => pen.disableRotate);
 }
 
 export function scaleCanvas(this: Meta2d, scale: number, mouse: Point) {

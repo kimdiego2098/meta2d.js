@@ -8,6 +8,7 @@ import {
   BackgroundType,
   calcLineRect,
   canConnectAnchor,
+  canUsePenAnchors,
   connectLine,
   reconnectLine,
   dealData,
@@ -1095,20 +1096,28 @@ function onTextAutoSize(this: Meta2d, e: MessageEvent) {
   }
 }
 
-/** 在修改图元连接关系前校验新连线，避免拒绝后留下连接记录或撤销记录。 */
-function canCreateDrawingLine(this: Meta2d, line: Pen): boolean {
+/** 提交前核对当前端点资格；自由端与失效的连接引用必须区分，重连只检查被拖动端。 */
+function canCommitDrawingLine(this: Meta2d, line: Pen, fromRef: Meta2d['drawingLineFrom'], toRef: Meta2d['drawingLineTo'], dragAnchorType?: DragAnchorType): boolean {
   const { disableEmptyLine, disableRepeatLine } = this.options;
-  if (!disableEmptyLine && !disableRepeatLine) {
-    return true;
-  }
 
+  /** 拾取快照可能早于异步业务校验，提交资格必须来自当前文档。 */
   const resolve = (ref: Meta2d['drawingLineFrom'], from: boolean) => {
     const pen = ref && this.penMap.get(ref.penId);
     const anchor = pen?.anchors?.find((item) => item.id === ref.anchorId);
-    return anchor && canConnectAnchor(anchor, from) ? ref : undefined;
+    return canUsePenAnchors(pen) && anchor?.visible !== false && !anchor?.disabled && canConnectAnchor(anchor, from) ? ref : undefined;
   };
-  const from = resolve(this.drawingLineFrom, true);
-  const to = resolve(this.drawingLineTo, false);
+  if (line.id) {
+    const isDragEndpoint = dragAnchorType === DragAnchorType.From || dragAnchorType === DragAnchorType.To;
+    const target = dragAnchorType === DragAnchorType.From ? fromRef : toRef;
+    return canUsePenAnchors(this.penMap.get(line.id)) &&
+      (!isDragEndpoint || !target || !!resolve(target, dragAnchorType === DragAnchorType.From));
+  }
+
+  const from = resolve(fromRef, true);
+  const to = resolve(toRef, false);
+  if ((fromRef && !from) || (toRef && !to)) {
+    return false;
+  }
   if (disableEmptyLine && (!from || !to || line.anchors?.length < 2 || !line.anchors)) {
     return false;
   }
@@ -1148,46 +1157,79 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     return;
   }
 
-  // 新连线以 Worker 实际吸附的端点为准，主线程悬停回执可能尚未到达。
-  if (!line.id) {
-    const from = line.anchors?.[0];
-    const to = line.anchors?.at(-1);
-    this.drawingLineFrom = from?.connectedPen && from.connectedAnchor ? { penId: from.connectedPen, anchorId: from.connectedAnchor } : undefined;
-    this.drawingLineTo = to?.connectedPen && to.connectedAnchor ? { penId: to.connectedPen, anchorId: to.connectedAnchor } : undefined;
-  }
-  const fromPen = this.drawingLineFrom ? this.penMap.get(this.drawingLineFrom.penId) : undefined;
-  const toPen = this.drawingLineTo ? this.penMap.get(this.drawingLineTo.penId) : undefined;
-  // 生命周期回调传入真实起终点图元，调用方可基于连接双方决定是否允许建立连线。
-  if (!e.data.rollback && this.beforeConnectLine) {
-    let accepted: boolean;
-    try {
-      accepted = await this.beforeConnectLine(line, fromPen, toPen);
-    } catch (error) {
-      if (!ownsDrawing()) return;
-      throw error;
-    }
-    if (!ownsDrawing()) return;
-    if (!accepted) {
-      this.hoverWorker.postMessage({ action: WorkerMessage.DrawingLine, drawingSession, esc: true });
-      this.interactionStateMachine.state = InteractionMode.None;
-      this.drawingLineFrom = undefined;
-      this.drawingLineTo = undefined;
-      return;
-    }
-  }
-
-  // 放在异步钩子之后复查，确保等待期间新增的连线或失效的锚点也参与校验。
-  if (!line.id && !e.data.rollback && !canCreateDrawingLine.call(this, line)) {
-    // 分段点击完成时，临时线已进入 Worker 活动状态；按完整取消流程同步清理各线程。
-    // 使用专门的 Esc 消息，避免把取消动作再次交给绘线入口处理。
-    this.hoverWorker.postMessage({ action: WorkerMessage.Esc });
-    this.clearActive();
+  /** 拒绝与异常共用退场流程，选区和局部重绘只取已提交文档，不能保留 Worker 草稿。 */
+  const discardDrawing = () => {
+    this.hoverWorker.postMessage({ action: WorkerMessage.Esc, drawingSession });
+    this.hoverWorker.postMessage({ action: WorkerMessage.Hover, pen: undefined });
+    const storedLine = line.id && this.penMap.get(line.id);
+    this.calcWorker.postMessage({
+      action: WorkerMessage.CalcPenBoundary,
+      pens: storedLine ? [storedLine, ...getAllChildren(this.penMap, storedLine)] : [],
+      drawingLine: undefined,
+      render: true,
+    });
     this.activeBoundary = undefined;
     this.mousedown = undefined;
     this.draggingAnchor = undefined;
     this.interactionStateMachine.state = InteractionMode.None;
     this.drawingLineFrom = undefined;
     this.drawingLineTo = undefined;
+    const selected = this.activePens.map((pen) => this.penMap.get(pen.id)).filter(Boolean);
+    selected.length ? this.active(selected) : this.clearActive();
+  };
+
+  // 回滚仅撤销线程预览，作者文档没有提交过草稿，不能额外创建一次撤销记录。
+  if (e.data.rollback) {
+    discardDrawing();
+    return;
+  }
+
+  const dragAnchorType = e.data.dragAnchorType;
+  const isDragEndpoint = dragAnchorType === DragAnchorType.From || dragAnchorType === DragAnchorType.To;
+  // 重接目标保存在 drawingLineTo，拖首端时也一样；先只更新消息草稿，让业务校验看到最终连接。
+  if (line.id && isDragEndpoint) {
+    const endpoint = dragAnchorType === DragAnchorType.From ? line.anchors?.[0] : line.anchors?.at(-1);
+    if (endpoint) {
+      delete endpoint.connectedPen;
+      delete endpoint.connectedAnchor;
+      if (this.drawingLineTo) {
+        endpoint.connectedPen = this.drawingLineTo.penId;
+        endpoint.connectedAnchor = this.drawingLineTo.anchorId;
+      }
+    }
+  }
+  // 首尾引用统一来自完整候选；新连线保留 Worker 实际吸附结果，不依赖尚未到达的悬停回执。
+  const from = line.anchors?.[0];
+  const to = line.anchors?.at(-1);
+  const fromRef = from?.connectedPen && from.connectedAnchor ? { penId: from.connectedPen, anchorId: from.connectedAnchor } : undefined;
+  const toRef = to?.connectedPen && to.connectedAnchor ? { penId: to.connectedPen, anchorId: to.connectedAnchor } : undefined;
+  if (!line.id) {
+    this.drawingLineFrom = fromRef;
+    this.drawingLineTo = toRef;
+  }
+  const fromPen = fromRef ? this.penMap.get(fromRef.penId) : undefined;
+  const toPen = toRef ? this.penMap.get(toRef.penId) : undefined;
+  // 生命周期回调传入真实起终点图元，调用方可基于连接双方决定是否允许建立连线。
+  if (this.beforeConnectLine) {
+    let accepted: boolean;
+    try {
+      accepted = await this.beforeConnectLine(line, fromPen, toPen);
+    } catch (error) {
+      if (!ownsDrawing()) return;
+      discardDrawing();
+      this.emitter.emit('error', error);
+      return;
+    }
+    if (!ownsDrawing()) return;
+    if (!accepted) {
+      discardDrawing();
+      return;
+    }
+  }
+
+  // 放在异步钩子之后复查，确保等待期间新增的连线或失效的锚点也参与校验。
+  if (!canCommitDrawingLine.call(this, line, fromRef, toRef, e.data.dragAnchorType)) {
+    discardDrawing();
     return;
   }
 
@@ -1242,10 +1284,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     const storedLine = this.penMap.get(line.id);
     storedLine && recordBeforeUpdate(storedLine);
 
-    const dragAnchorType = e.data.dragAnchorType;
     // 只有明确拖动首端或尾端时才重建连接关系。普通拐点 / 控制点拖动没有端点方向，
     // 不能默认按尾端处理，否则会把尾端的连接关系错误地改写或清除。
-    const isDragEndpoint = dragAnchorType === DragAnchorType.From || dragAnchorType === DragAnchorType.To;
     const previousAnchor =
       dragAnchorType === DragAnchorType.From
         ? storedLine?.anchors?.[0]
@@ -1259,7 +1299,7 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
           ? line.anchors?.at(-1)
           : undefined;
     const changedNodes = isDragEndpoint && lineAnchor
-      ? reconnectLine(this.penMap, line, lineAnchor, previousAnchor, this.drawingLineTo, recordBeforeUpdate)
+      ? reconnectLine(this.penMap, line, lineAnchor, previousAnchor, dragAnchorType === DragAnchorType.From ? fromRef : toRef, recordBeforeUpdate)
       : [];
 
     beforeUpdate = Array.from(beforeUpdateMap.values());
@@ -1281,8 +1321,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
   } else {
     line.id = s8();
 
-    connectByRef(this.drawingLineFrom, line.anchors[0]);
-    connectByRef(this.drawingLineTo, line.anchors[line.anchors.length - 1]);
+    connectByRef(fromRef, line.anchors[0]);
+    connectByRef(toRef, line.anchors[line.anchors.length - 1]);
     beforeUpdate = [...beforeChangedPens.values()];
     update = [...changedPens.values()];
 

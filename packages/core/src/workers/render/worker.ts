@@ -52,6 +52,7 @@ import {
 } from '../../models';
 import { Options } from '../../types';
 import { deepClone, pSBC } from '../../utils';
+import { getProgressRatio } from '../../utils/progress';
 import { loadIconfonts } from '../utility/iconfont';
 import { loadFontFaceCss } from '../utility/fonts';
 import { fetchImage } from '../utility/image';
@@ -2623,13 +2624,9 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       }
     }
 
-    if (pen.progress && !isNaN(pen.progress)) {
-      let progress = pen.progress;
-      const progressMin = pen.progressMin || 0;
-      const progressMax = pen.progressMax || 1;
-
-      progress = (progress - progressMin) / (progressMax - progressMin);
-      progress = Math.max(0, Math.min(1, progress));
+    // 有效零值按实际量程绘制，缺测值与非法量程不能生成填充；画布与导出使用相同算法。
+    const progress = pen.progress == undefined ? 0 : getProgressRatio(pen);
+    if (progress > 0) {
 
       if (pen.progressColors && pen.progressColors.length) {
         for (const progressColor of pen.progressColors) {

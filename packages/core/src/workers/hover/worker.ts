@@ -581,12 +581,6 @@ function clearLinePathCache(pen: Pen) {
 function onDrawingLine(e: MessageEvent) {
   let anchors: Point[] = [];
 
-  if (e.data.esc) {
-    // beforeConnectLine 拒绝连接时复用统一取消逻辑，清理 Worker 内的临时连线状态。
-    onEsc(e);
-    return;
-  }
-
   if (hoverAnchor && e.data.point && canConnectAnchor(hoverAnchor, !drawingLine || dragAnchorType === DragAnchorType.From)) {
     e.data.point.host = hover;
     // 吸附几何与连接引用一并回传，主线程拾取回执延迟不能把实际锚点保存为自由端。
