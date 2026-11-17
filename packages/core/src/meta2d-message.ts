@@ -1003,7 +1003,7 @@ function onPatch(this: Meta2d, e: MessageEvent) {
   }
 
   // 发送（局部）重绘
-  this.renderWorker.postMessage({
+  const renderPatch = {
     action: WorkerMessage.Patch,
     newPenIds: e.data.newPenIds,
     newBoundary: e.data.newBoundary,
@@ -1020,7 +1020,8 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     update,
     // 队列批次：render 画完回 PatchRendered（背压，见 Meta2d.consumePatchQueue）
     ackSeq: e.data.queued ? e.data.seq : undefined,
-  });
+  };
+  this.renderWorker.postMessage(this.projectRenderPatch ? this.projectRenderPatch(renderPatch, e.data) : renderPatch);
   this.map?.scheduleRefresh();
 }
 

@@ -1,4 +1,5 @@
 import { version } from '../package.json';
+import { Meta2dWorker, type Meta2dWorkerKind } from './worker';
 import { dispatchEvent } from './meta2d-event';
 
 import {
@@ -257,10 +258,16 @@ export class Meta2d extends HTMLElement {
   componentInstanceMap: Map<string, any> = new Map();
   map?: ViewMap;
 
-  renderWorker: Worker;
-  calcWorker: Worker;
-  hoverWorker: Worker;
-  utilityWorker: Worker;
+  renderWorker: Meta2dWorker;
+  calcWorker: Meta2dWorker;
+  hoverWorker: Meta2dWorker;
+  utilityWorker: Meta2dWorker;
+  /** 宿主在连接前选择四个线程，画布只转移到最终所属 Worker。 */
+  workerFactory?: (kind: Meta2dWorkerKind, url: URL) => Worker;
+  /** 首条消息前登记实例扩展，异步模块回执也不能越过准备阶段。 */
+  onWorkerCreated?: (kind: Meta2dWorkerKind, worker: Meta2dWorker) => void;
+  /** 计算结果写回作者对象后，绘制副本通过独立投影进入同一原生补丁。 */
+  projectRenderPatch?: (patch: any, source: any) => any;
 
   mousedown: any;
   mousePos: any = {};
@@ -1075,10 +1082,15 @@ export class Meta2d extends HTMLElement {
     probe.time('main:handle:' + action, t);
   }
 
+  /** 工厂和原生线程共用一个有类型的收发扩展通道。 */
+  private createWorker(kind: Meta2dWorkerKind, url: URL) {
+    const worker = new Meta2dWorker(this.workerFactory ? this.workerFactory(kind, url) : new Worker(url, { type: 'module' }));
+    this.onWorkerCreated?.(kind, worker);
+    return worker;
+  }
+
   private createRenderWorker() {
-    this.renderWorker = new Worker(new URL('./workers/render/index.ts', import.meta.url), {
-      type: 'module',
-    });
+    this.renderWorker = this.createWorker('render', new URL('./workers/render/index.ts', import.meta.url));
     const Offscreen = this.renderCanvas.transferControlToOffscreen();
     this.renderWorker.postMessage(
       { action: WorkerMessage.Init, canvas: Offscreen, dpr: this.dpr, options: this.options },
@@ -1091,9 +1103,7 @@ export class Meta2d extends HTMLElement {
   }
 
   private createCalcWorker() {
-    this.calcWorker = new Worker(new URL('./workers/calc/index.ts', import.meta.url), {
-      type: 'module',
-    });
+    this.calcWorker = this.createWorker('calc', new URL('./workers/calc/index.ts', import.meta.url));
 
     this.calcWorker.onmessage = (e: MessageEvent) => {
       this.dispatch(e);
@@ -1107,9 +1117,7 @@ export class Meta2d extends HTMLElement {
   }
 
   private createHoverWorker() {
-    this.hoverWorker = new Worker(new URL('./workers/hover/index.ts', import.meta.url), {
-      type: 'module',
-    });
+    this.hoverWorker = this.createWorker('hover', new URL('./workers/hover/index.ts', import.meta.url));
     this.hoverWorker.onmessage = (e: MessageEvent) => {
       this.dispatch(e);
     };
@@ -1122,9 +1130,7 @@ export class Meta2d extends HTMLElement {
   }
 
   private createUtilityWorker() {
-    this.utilityWorker = new Worker(new URL('./workers/utility/index.ts', import.meta.url), {
-      type: 'module',
-    });
+    this.utilityWorker = this.createWorker('utility', new URL('./workers/utility/index.ts', import.meta.url));
 
     this.utilityWorker.onmessage = (e: MessageEvent) => {
       this.dispatch(e);

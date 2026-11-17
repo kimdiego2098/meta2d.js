@@ -1,4 +1,5 @@
 export * from './src/meta2d';
+export * from './src/worker';
 export * from './src/models';
 export * from './src/types';
 export * from './src/const';
