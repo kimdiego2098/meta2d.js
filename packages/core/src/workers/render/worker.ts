@@ -30,6 +30,7 @@ import {
   flipRender,
   getAllChildren,
   getFont,
+  hasTextContent,
   getRectOfPoints,
   GradientType,
   InteractiveType,
@@ -49,6 +50,9 @@ import {
   setBackgrounds,
   TextDecoration,
   translateRect,
+  translateTextCache,
+  transformTextRender,
+  updateTextRenderBounds,
 } from '../../models';
 import { Options } from '../../types';
 import { deepClone, pSBC } from '../../utils';
@@ -432,7 +436,7 @@ function onData(e: MessageEvent) {
     maxInkPad = 0;
     data.pens.forEach((pen: Pen) => {
       // 计算文字坐标
-      pen.text && calcTextRect(pen);
+      hasTextContent(pen) && calcTextRect(pen);
 
       penMap.set(pen.id, pen);
       trackInkPad(pen);
@@ -478,7 +482,7 @@ function onData(e: MessageEvent) {
 function onDataChunk(e: MessageEvent) {
   fillDefaultAnchors(e.data.pens, e.data.defaultAnchors);
   for (const pen of e.data.pens as Pen[]) {
-    pen.text && calcTextRect(pen);
+    hasTextContent(pen) && calcTextRect(pen);
     penMap.set(pen.id, pen);
     trackInkPad(pen);
   }
@@ -640,18 +644,20 @@ function inkBox(pen: any) {
     if (tey > y1) {
       y1 = tey;
     }
-  } else if (pen.text) {
+  } else if (hasTextContent(pen)) {
+    // 估算与正式文字布局使用同一标量文本，零和布尔假也需要保留脏区。
+    const text = String(pen.text);
     const fs = pen.fontSize ?? data.fontSize ?? 12;
     const lh = pen.lineHeight ?? data.lineHeight ?? 1.5;
     let lines = 1;
-    for (let i = 0; i < pen.text.length; i++) {
-      if (pen.text.charCodeAt(i) === 10) {
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) {
         lines++;
       }
     }
     // 每字 1.2em + letterSpacing：汉字 1em、Latin 更窄，1.2 是宁大勿小的一侧。
     const cw = fs * 1.2 + (pen.letterSpacing || 0);
-    const full = pen.text.length * cw;
+    const full = text.length * cw;
     let tw = full;
     if (pen.textWidth > 0) {
       // 设了 textWidth 才折行（service.ts 如此）⇒ 宽度被钳住，行数反过来涨。
@@ -1847,6 +1853,35 @@ function followHover(d: any, newPens: Pen[]) {
   }
 }
 
+/** 排版字段逐项命中才重建文字缓存，颜色等高频显示补丁保留已测量结果。 */
+const textLayoutPatchKeys = new Set([
+  'text', 'fontSize', 'fontFamily', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
+  'textAlign', 'textVertical', 'textLeft', 'textTop', 'textWidth', 'textHeight', 'textWrap',
+  'ellipsis', 'keepDecimal', 'textUnit', 'rotate', 'textRotate', 'flipX', 'flipY', 'textFlip',
+  'paddingLeft', 'paddingRight', 'paddingTop', 'paddingBottom', 'anchors',
+]);
+
+/** 属性补丁与动画共用缓存失效；纯位移只搬运缓存，尺寸变化同步派生边界。 */
+function applyRenderPenPatch(pen: Pen, patch: Partial<Pen>) {
+  const dx = patch.x === undefined ? 0 : patch.x - pen.x;
+  const dy = patch.y === undefined ? 0 : patch.y - pen.y;
+  let layoutChanged = (patch.width !== undefined && patch.width !== pen.width)
+    || (patch.height !== undefined && patch.height !== pen.height) || !!(patch.patchFlag & PatchFlag.Rect);
+  if (!layoutChanged) for (const key in patch) {
+    if (textLayoutPatchKeys.has(key)) { layoutChanged = true; break; }
+  }
+  Object.assign(pen, patch);
+  if (patch.x !== undefined || patch.width !== undefined) pen.ex = pen.x + pen.width;
+  if (patch.y !== undefined || patch.height !== undefined) pen.ey = pen.y + pen.height;
+  if (layoutChanged) {
+    pen.textLines = undefined;
+    pen.textBox = undefined;
+    hasTextContent(pen) && calcTextRect(pen);
+  } else if (dx || dy) {
+    translateTextCache(pen, dx, dy);
+  }
+}
+
 /** Patch 里与画无关的那一半：拖动状态、缓存属性、文字位置。立刻做，合并与否都一样 */
 function applyPatchState(d: any) {
   // 拖动途中也会有别的 Patch（比如文字刷新），不能一律当成「松手提交」结束拖动，
@@ -1897,7 +1932,7 @@ function applyPatchState(d: any) {
     if (!pen) {
       return;
     }
-    Object.assign(pen, item);
+    applyRenderPenPatch(pen, item);
 
     if (('lineSmooth' in item || item.anchors) && pen.calculative) {
       delete pen.calculative.lineSegments;
@@ -1906,19 +1941,13 @@ function applyPatchState(d: any) {
     // 原来这里还有一行 patchPens.push(pen)：下面两遍重画之前都会先 patchPens = []，那一行从没被用上；
     // 合并时不画 ⇒ 它只会让全局的 patchPens 越攒越长，删掉
 
-    // 计算文字坐标
-    if (item.text || (pen.text && item.patchFlag & PatchFlag.Rect)) {
-      pen.textLines = undefined; // 清除文字行缓存
-      pen.textBox = undefined; // 清除文字范围缓存
-      calcTextRect(pen);
-    }
     trackInkPad(pen);
   });
   d.add?.forEach((item: Pen) => {
     penMap.set(item.id, item);
     inViewPenIds.push(item.id);
     // 计算文字坐标
-    item.text && calcTextRect(item);
+    hasTextContent(item) && calcTextRect(item);
     trackInkPad(item);
   });
 
@@ -2123,7 +2152,7 @@ function redrawTextAfterFontsReady() {
     // 首帧可能使用了回退字体，必须清理测量结果后重新计算。
     pen.textLines = undefined;
     pen.textBox = undefined;
-    pen.text && calcTextRect(pen);
+    hasTextContent(pen) && calcTextRect(pen);
     trackInkPad(pen);
     patchPens.push(pen);
   }
@@ -2435,7 +2464,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       continue;
     }
 
-    if (pen.type === 'group') {
+    // 结构组合不绘制自身，显式绘制根与悬停及导出共用矩形注册器。
+    if (pen.type === 'group' && pen.draw !== true) {
       continue;
     }
 
@@ -2610,7 +2640,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
           ctx.rect(pen.x, pen.y, pen.width, pen.height);
           ctx.fill();
         }
-      } else if (!isImagePen && !pen.text && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
+      } else if (!isImagePen && !hasTextContent(pen) && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
         // 图片加载前或加载失败时保持透明，其他未注册图元仍使用默认占位背景。
         ctx.fillStyle = data.unknowBackground || '#d9d9d960';
         ctx.beginPath();
@@ -2677,7 +2707,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       renderIcon(ctx, pen);
     }
 
-    if (pen.textVisible != false && pen.text && pen.id !== inputtingPen) {
+    if (pen.textVisible != false && hasTextContent(pen) && pen.id !== inputtingPen) {
       renderText(ctx, pen);
     }
     translateRect(pen, 0.5, 0.5);
@@ -2853,6 +2883,7 @@ function animate() {
  */
 function measureTextBox(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
   calcTextLines(ctx, pen);
+  updateTextRenderBounds(pen);
 
   // 判断文字是否超出pen范围，然后通知pick更新文字范围
   if (pen.textBox.x < pen.x || pen.textBox.y < pen.y || pen.textBox.ex > pen.ex || pen.textBox.ey > pen.ey) {
@@ -2889,6 +2920,7 @@ export function renderText(ctx: OffscreenCanvasRenderingContext2D, pen: Pen) {
     ctx.restore();
     return;
   }
+  transformTextRender(ctx, pen);
 
   // 绘画文字
   let fill: string;
@@ -3340,39 +3372,7 @@ function applyAnimationItem(data: any): Pen[] | undefined {
     const pen = penMap.get(id);
     if (!pen) return;
     if (changedProperties && changedProperties[id]) {
-      // 与 calc 那处同一个坑（第六十四轮）：`x ?? y` 在坐标恰好为 0 时为假 ⇒ 文字框那一帧不跟着走
-      if (changedProperties[id].x != undefined || changedProperties[id].y != undefined) {
-        if (pen.textBox) {
-          const x = (changedProperties[id].x ?? pen.x) - pen.x;
-          const y = (changedProperties[id].y ?? pen.y) - pen.y;
-          pen.textBox.x += x;
-          pen.textBox.y += y;
-
-          const w = (changedProperties[id].width ?? pen.width) - pen.width;
-          const h = (changedProperties[id].height ?? pen.height) - pen.height;
-
-          if (w || h) {
-            pen.textBox.width += w;
-            pen.textBox.height += h;
-            Object.assign(pen, changedProperties[id]);
-            calcTextRect(pen);
-            pen.textLines = null;
-          } else {
-            pen.textLines.forEach((line) => {
-              line.x += x;
-              line.y += y;
-            });
-          }
-        }
-      }
-      if (changedProperties[id].text) {
-        pen.textLines = null;
-        if (!pen.textRectX || !pen.textRectY) {
-          calcTextRect(pen);
-        }
-      }
-
-      Object.assign(pen, changedProperties[id]);
+      applyRenderPenPatch(pen, changedProperties[id]);
       // 动画能改 lineWidth / rotate / shadow* / 文字 ⇒ 墨迹余量跟着变。
       // 每帧每个动画图元一次 inkBox（400 个 ≈ 20µs/帧），是 M7a 快路径正确性的租金。
       trackInkPad(pen);

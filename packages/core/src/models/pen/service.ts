@@ -1657,6 +1657,14 @@ export function updateConnectedLine(line: Pen, nodeMap: Map<string, Pen>): Pen {
     lineAnchor.x = point.x;
     lineAnchor.y = point.y;
 
+    // 正交线的两端都按设备接口朝向路由，避免末段沿接口切线进入设备。
+    if (line.type === 'orthogonal' && lineAnchor.direction === undefined) {
+      lineAnchor.direction = point.direction ?? getDirection(
+        { x: node.x + node.width / 2, y: node.y + node.height / 2 },
+        point,
+      );
+    }
+
     // curve 和 mind 连线的控制点需要随着端点一起移动,保持曲线形状
     if ((line.type === 'curve' || line.type === 'mind') && (dx !== 0 || dy !== 0)) {
       if (lineAnchor.cp1) {
