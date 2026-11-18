@@ -1099,7 +1099,8 @@ export function applyIconFont(
   rect: Rect,
 ): number {
   const fontPrefix = `${pen.iconWeight || 'normal'} `;
-  const fontSuffix = `px ${pen.iconFamily}`;
+  // 图标与文字使用同一缓存代次，字体晚到或卸载后不能继续命中旧回退字形。
+  const fontSuffix = `px ${pen.iconFamily}${fontCacheSuffix()}`;
   let size = pen.iconSize || Math.min(rect.width, rect.height);
   ctx.font = `${fontPrefix}${size}${fontSuffix}`;
 

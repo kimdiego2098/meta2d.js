@@ -1003,6 +1003,15 @@ export function onTextInputting(e: MessageEvent) {
 export function onActive(e: MessageEvent) {
   hoverAnchorId = undefined;
 
+  // 删除回声与选区请求跨线程交错时，只接受当前图元；完全失效的旧请求不能覆盖后继选区。
+  const selectionKey = e.data.pens?.length ? 'pens' : 'activePens';
+  const requested = e.data[selectionKey] as Pen[] | undefined;
+  if (requested?.some((pen) => !penMap.has(pen.id))) {
+    const current = requested.filter((pen) => penMap.has(pen.id));
+    if (!current.length) return;
+    e.data[selectionKey] = current;
+  }
+
   // 根据pens计算包围盒
   if (e.data.pens?.length && (!e.data.boundary || e.data.calcBoundary)) {
     selectedPens = e.data.pens.map((pen: Pen) => penMap.get(pen.id));

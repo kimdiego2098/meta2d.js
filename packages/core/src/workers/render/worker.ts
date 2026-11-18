@@ -59,6 +59,7 @@ import { deepClone, pSBC } from '../../utils';
 import { getProgressRatio } from '../../utils/progress';
 import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
+import { invalidateFontCache } from '../../utils/font';
 import { fetchImage } from '../utility/image';
 import { probe } from '../../perf/probe';
 
@@ -218,6 +219,7 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.UpdateAnimateState]: onUpdateAnimateState,
   [WorkerMessage.Destory]: onDestory,
   [WorkerMessage.FontLoad]: onFontLoad,
+  [WorkerMessage.FontChanged]: onFontChanged,
   [WorkerMessage.PerfProbe]: onPerfProbe,
 };
 
@@ -275,6 +277,7 @@ self.onmessage = (e: MessageEvent) => {
     action !== WorkerMessage.Data &&
     action !== WorkerMessage.Destory &&
     action !== WorkerMessage.FontLoad &&
+    action !== WorkerMessage.FontChanged &&
     action !== WorkerMessage.RegisterPen
   ) {
     if (
@@ -2132,6 +2135,12 @@ function loadIconfontsAndRedraw(iconfonts?: string[]) {
     // 复用完整视口重绘逻辑，保持平移快路径的像素状态与当前画布一致。
     fullRepaintView();
   });
+}
+
+/** 外部字体模块与原生线程分别持有模块缓存，通知必须在本线程切换字体缓存键。 */
+function onFontChanged() {
+  invalidateFontCache();
+  fontRedraw.notify();
 }
 
 async function onFontLoad(e: MessageEvent) {

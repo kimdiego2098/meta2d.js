@@ -48,6 +48,7 @@ import {
 import { deepClone, pSBC, rgba, s8 } from '../../utils';
 import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
+import { invalidateFontCache } from '../../utils/font';
 import { DragAnchorType } from './const';
 import { probe } from '../../perf/probe';
 
@@ -144,6 +145,7 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Esc]: onEsc,
   [WorkerMessage.Destory]: onDestory,
   [WorkerMessage.FontLoad]: onFontLoad,
+  [WorkerMessage.FontChanged]: onFontChanged,
   [WorkerMessage.Collaborate]: onCollaborate,
   [WorkerMessage.PerfProbe]: onPerfProbe,
   [WorkerMessage.SwitchDrawingLineType]: onSwitchDrawingLineType,
@@ -540,6 +542,12 @@ function onCollaborate(e: MessageEvent) {
   render();
 }
 
+/** 字体分类由宿主管理时，同样使用原生的就绪等待与合帧重绘。 */
+function onFontChanged() {
+  invalidateFontCache();
+  fontRedraw.notify();
+}
+
 async function onFontLoad(e: MessageEvent) {
   const { fontFaceCss } = e.data;
   try {
@@ -568,7 +576,7 @@ function redrawHoverTextAfterFontsReady() {
     pen.textLines = undefined;
     pen.textBox = undefined;
     // 交互层绘制直接消费 textLines，失效后必须重新测量，避免拖动文字消失。
-    if (pen.text) {
+    if (hasTextContent(pen)) {
       ctx.save();
       ctx.font = getFont(pen, data);
       calcTextRect(pen);

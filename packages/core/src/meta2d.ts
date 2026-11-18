@@ -1210,9 +1210,21 @@ export class Meta2d extends HTMLElement {
     return loadFontResources(this, fontFaceCss);
   }
 
-  initMessageEvents() {
-    this.messageEventMap.clear();
-    for (const pen of this.penMap.values()) {
+  /** 打开文档时重建消息索引，增删事务只移除旧成员并登记新增图元。 */
+  initMessageEvents(pens?: Iterable<Pen>, removedIds?: ReadonlySet<string>) {
+    if (!pens) {
+      this.messageEventMap.clear();
+    } else if (removedIds?.size) {
+      for (const [message, list] of this.messageEventMap) {
+        let retained = 0;
+        for (const item of list) {
+          if (!removedIds.has(item.penId)) list[retained++] = item;
+        }
+        list.length = retained;
+        if (!retained) this.messageEventMap.delete(message);
+      }
+    }
+    for (const pen of pens ?? this.penMap.values()) {
       for (const event of pen.events ?? []) {
         if (event.type === EventType.Message && event.message) {
           const list = this.messageEventMap.get(event.message);
@@ -1701,12 +1713,24 @@ export class Meta2d extends HTMLElement {
     return pens;
   }
 
-  // 重新计算绑定数据点，既this.boundDataPoints
-  calcBoundDataPoints() {
-    // ...
-    this.data.boundDataPoints = {};
-    const pens = Array.from(this.penMap.values());
-    pens.forEach((pen) => {
+  /** 全量打开与增删事务共用绑定规则，绑定未变时不重复发送连接表。 */
+  calcBoundDataPoints(pens?: Iterable<Pen>, removedIds?: ReadonlySet<string>) {
+    let changed = !pens;
+    if (!pens) this.data.boundDataPoints = {};
+    else this.data.boundDataPoints ||= {};
+    if (removedIds?.size) {
+      for (const key in this.data.boundDataPoints) {
+        const list = this.data.boundDataPoints[key];
+        let retained = 0;
+        for (const item of list) {
+          if (!removedIds.has(item.id)) list[retained++] = item;
+        }
+        if (retained !== list.length) changed = true;
+        list.length = retained;
+        if (!retained) delete this.data.boundDataPoints[key];
+      }
+    }
+    for (const pen of pens ?? this.penMap.values()) {
       pen.properties?.forEach((prop) => {
         if (prop.bind?.id) {
           if (!this.data.boundDataPoints[prop.bind.id]) {
@@ -1716,14 +1740,17 @@ export class Meta2d extends HTMLElement {
             id: pen.id,
             key: prop.key,
           });
+          changed = true;
         }
       });
-    });
+    }
 
-    this.utilityWorker.postMessage({
-      action: WorkerMessage.SetConnections,
-      boundDataPoints: this.data.boundDataPoints,
-    });
+    if (changed) {
+      this.utilityWorker.postMessage({
+        action: WorkerMessage.SetConnections,
+        boundDataPoints: this.data.boundDataPoints,
+      });
+    }
   }
 
   // 添加或更新数据源。已有 SQL 查询立即刷新，其他数据源在下次打开图纸时生效。
@@ -2676,11 +2703,11 @@ export class Meta2d extends HTMLElement {
    *   - 回声不带 update（主线程这份就是最新的，见 queuedUpdates），render 画完回 PatchRendered（背压）。
    */
   patch(add: Pen[], remove?: Pen[], beforeUpdate?: Pen[], update?: Pen[], queued?: { partial?: boolean }) {
-    const replacing = new Set(remove?.map((pen) => pen.id));
+    const replacing = remove?.length ? new Set(remove.map((pen) => pen.id)) : undefined;
     if (add) {
       for (const pen of add) {
         // 同 ID 替换必须等旧元素销毁后再创建，撤销、重做也走相同顺序。
-        if (replacing.has(pen.id) || !createFns[pen.type]) {
+        if (replacing?.has(pen.id) || !createFns[pen.type]) {
           continue;
         }
         const elem = createFns[pen.type].call(this, pen);

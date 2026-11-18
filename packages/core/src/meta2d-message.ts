@@ -845,6 +845,8 @@ function onActive(this: Meta2d, e: MessageEvent) {
 }
 
 function onPatch(this: Meta2d, e: MessageEvent) {
+  // 同一批删除身份同时用于元素替换和索引退场，普通显示补丁无需分配集合。
+  const removedIds = e.data.remove?.length ? new Set<string>(e.data.remove.map((pen: Pen) => pen.id)) : undefined;
   // setValue 队列的批次：回声不带 update，用主线程发出时留的那份（见 Meta2d.patch 的 queued）
   let update: Pen[] = e.data.update;
   if (e.data.queued) {
@@ -975,11 +977,10 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     this.renderWorker.postMessage({ action: WorkerMessage.Hover });
   }
   if (e.data.add) {
-    const removedIds = new Set<string>((e.data.remove || []).map((pen: Pen) => pen.id));
     for (const pen of e.data.add) {
       pen.patchFlag = undefined;
       this.penMap.set(pen.id, pen);
-      if (removedIds.has(pen.id) && createFns[pen.type]) {
+      if (removedIds?.has(pen.id) && createFns[pen.type]) {
         const element = createFns[pen.type].call(this, pen);
         if (element) this.setElementStyle(element, pen);
       }
@@ -1004,9 +1005,9 @@ function onPatch(this: Meta2d, e: MessageEvent) {
   svgResized.length && loadImages.call(this, svgResized);
 
   if (e.data.add?.length || e.data.remove?.length) {
-    // 增删事务（含组件替换与撤销）完成后，重新建立绑定和消息索引。
-    this.calcBoundDataPoints();
-    this.initMessageEvents();
+    // 只登记本批新增并清除删除身份，避免小事务反复遍历整张画面。
+    this.calcBoundDataPoints(e.data.add || [], removedIds);
+    this.initMessageEvents(e.data.add || [], removedIds);
     if (e.data.add?.length) loadImages.call(this, e.data.add.map((pen: Pen) => pen.id));
   }
 
