@@ -4,12 +4,25 @@ import type { Point } from '../models/point/point';
 import { PenCategory } from '../models/pen/const';
 import { AnchorMode, InteractionMode } from '../types';
 
+/** 宿主构造安全的显示节点；指针定位和辅助线只属于当前提示，不进入作者数据。 */
+export interface TooltipContent {
+  pen: Pen;
+  text: string;
+  element?: HTMLElement;
+  followPointer?: boolean;
+  maxWidth?: number;
+  guide?: { start: Point; end: Point; color: string };
+}
+
 /** 每个画布实例独立的主线程提示框，样式和事件均限制在当前 Shadow DOM。 */
 export class Tooltip {
   readonly box = document.createElement('div');
   readonly text = document.createElement('div');
   private readonly arrow = document.createElement('div');
   private readonly style = document.createElement('style');
+  /** 一个画布只保留一条命中辅助线，移动指针不重绘底层图元。 */
+  private readonly guide = document.createElement('div');
+  private content?: TooltipContent;
   private readonly elements = new WeakMap<HTMLElement, string>();
   private scriptSources = new WeakMap<Pen, string>();
   private observer?: ResizeObserver;
@@ -19,8 +32,8 @@ export class Tooltip {
   private inside = false;
   private overBox = false;
   private domId?: string;
-  /** 应用可提供纯文本和定位图元；启用后不执行文档脚本或 Markdown。 */
-  resolveText?: (pen: Pen, position?: Point) => { pen: Pen; text: string } | undefined;
+  /** 应用提供纯文本或可信主线程节点；文档字符串始终不作为脚本或 Markdown 执行。 */
+  resolveText?: (pen: Pen, position?: Point) => TooltipContent | undefined;
 
   constructor(private meta2d: Meta2d) {
     this.box.className = 'meta2d-tooltip';
@@ -29,10 +42,17 @@ export class Tooltip {
     this.arrow.className = 'arrow';
     this.box.append(this.text, this.arrow);
     this.box.hidden = true;
+    this.guide.className = 'meta2d-tooltip-guide';
+    this.guide.hidden = true;
     this.style.textContent = `
       .meta2d-tooltip { position:absolute; width:auto; height:auto; padding:8px 0;
         z-index:90; box-sizing:border-box; }
       .meta2d-tooltip[hidden] { display:none; }
+      .meta2d-tooltip.follows-pointer { padding:0; pointer-events:none; }
+      .meta2d-tooltip.follows-pointer .arrow { display:none; }
+      .meta2d-tooltip-guide { position:absolute; width:0; height:0; border-top:1px dashed;
+        transform-origin:0 0; pointer-events:none; z-index:89; }
+      .meta2d-tooltip-guide[hidden] { display:none; }
       .meta2d-tooltip .text { box-sizing:border-box; max-width:320px; min-height:30px;
         max-height:400px; padding:8px 16px; border-radius:4px; background:var(--meta2d-tooltip-background, #777777);
         color:#ffffff; line-height:1.8; overflow:auto; overflow-wrap:anywhere; }
@@ -43,7 +63,7 @@ export class Tooltip {
       .meta2d-tooltip.below .arrow { bottom:auto; top:-11px; border-top-color:transparent;
         border-bottom-color:var(--meta2d-tooltip-background, #777777); }
     `;
-    meta2d.shadowRoot.append(this.style, this.box);
+    meta2d.shadowRoot.append(this.style, this.guide, this.box);
     for (const name of ['mousemove', 'mouseover', 'mouseout', 'pointerdown'] as const) {
       meta2d.shadowRoot.addEventListener(name, this.onPointer, true);
     }
@@ -149,6 +169,7 @@ export class Tooltip {
       visited.add(pen.id);
       if (pen.visible === false) {
         this.box.hidden = true;
+        this.guide.hidden = true;
         return;
       }
       if (!this.resolveText) {
@@ -163,11 +184,15 @@ export class Tooltip {
         const content = source && this.resolveText(source, this.position);
         const changedOwner = this.currentId !== content?.pen.id;
         this.currentId = content?.pen.id;
-        if (!content?.text) { this.box.hidden = true; return; }
+        if (!content?.text) { this.box.hidden = true; this.guide.hidden = true; return; }
         // 节点提示锚定图元几何，只有连线提示随指针定位；显式数据刷新仍完整更新位置。
-        const changedText = this.text.textContent !== content.text;
-        const layout = !pointer || this.box.hidden || changedOwner || changedText || content.pen.category === PenCategory.Line;
-        if (changedText) this.text.textContent = content.text;
+        const changedText = this.content?.text !== content.text;
+        const layout = !pointer || this.box.hidden || changedOwner || changedText || content.followPointer || content.pen.category === PenCategory.Line;
+        if (content.element) {
+          if (this.text.firstChild !== content.element) this.text.replaceChildren(content.element);
+        } else if (changedText || this.content?.element) this.text.textContent = content.text;
+        this.content = content;
+        this.box.classList.toggle('follows-pointer', !!content.followPointer);
         this.box.hidden = false;
         if (layout) this.reposition();
         return;
@@ -186,7 +211,7 @@ export class Tooltip {
       }
       const content = owner.tooltipFn ? owner.tooltipFn(owner) : owner.tooltip;
       if (content == null || content === '') return;
-      const markdown = (globalThis as any).marked;
+      const markdown = Reflect.get(globalThis, 'marked') as ((source: string) => unknown) | { parse?: (source: string) => unknown } | undefined;
       const html = typeof markdown === 'function' ? markdown(String(content)) :
         markdown?.parse ? markdown.parse(String(content)) : String(content);
       if (typeof html !== 'string') throw new TypeError('Tooltip only supports synchronous Markdown rendering');
@@ -199,6 +224,7 @@ export class Tooltip {
       this.reposition();
     } catch (error) {
       this.box.hidden = true;
+      this.guide.hidden = true;
       console.warn('tooltip error', this.sourceId, error);
     }
   }
@@ -234,18 +260,36 @@ export class Tooltip {
     const pen = this.meta2d.penMap.get(this.currentId);
     if (!pen || pen.visible === false) return this.hide();
     const { x, y, scale } = this.meta2d.data;
-    const line = pen.category === PenCategory.Line;
+    const pointer = !!this.content?.followPointer;
+    const line = pointer || pen.category === PenCategory.Line;
     const left = x + (line ? this.position?.x ?? pen.x : pen.x + pen.width / 2) * scale;
     const top = y + (line ? this.position?.y ?? pen.y : pen.y) * scale;
     const bounds = this.visibleBounds(), width = bounds.right - bounds.left, availableHeight = bounds.bottom - bounds.top;
-    if (width <= 0 || availableHeight <= 0) { this.box.style.visibility = 'hidden'; return; }
+    if (width <= 0 || availableHeight <= 0) { this.box.style.visibility = 'hidden'; this.guide.hidden = true; return; }
     this.box.style.visibility = '';
     this.box.style.maxWidth = `${width}px`;
     this.box.style.maxHeight = `${availableHeight}px`;
-    this.text.style.maxWidth = `${Math.min(320, width)}px`;
+    this.text.style.maxWidth = `${Math.min(this.content?.maxWidth || 320, width)}px`;
     this.text.style.maxHeight = `${Math.max(0, Math.min(400, availableHeight - 16))}px`;
     this.text.style.minHeight = `${Math.max(0, Math.min(30, availableHeight - 16))}px`;
     const height = this.box.offsetHeight;
+    /** 跟随指针的提示优先放右下，空间不足时向左或向上翻转，保留指针与读数的间距。 */
+    if (pointer) {
+      const boxWidth = this.box.offsetWidth;
+      const preferredLeft = left + 16 + boxWidth <= bounds.right ? left + 16 : left - boxWidth - 16;
+      const preferredTop = top + 16 + height <= bounds.bottom ? top + 16 : top - height - 16;
+      this.box.style.left = `${Math.max(bounds.left, Math.min(preferredLeft, bounds.right - boxWidth))}px`;
+      this.box.style.top = `${Math.max(bounds.top, Math.min(preferredTop, bounds.bottom - height))}px`;
+      const guide = this.content?.guide;
+      this.guide.hidden = !guide;
+      if (guide) {
+        const dx = guide.end.x - guide.start.x, dy = guide.end.y - guide.start.y;
+        Object.assign(this.guide.style, { left: `${x + guide.start.x * scale}px`, top: `${y + guide.start.y * scale}px`,
+          width: `${Math.hypot(dx, dy) * scale}px`, borderColor: guide.color, transform: `rotate(${Math.atan2(dy, dx)}rad)` });
+      }
+      return;
+    }
+    this.guide.hidden = true;
     const below = top - bounds.top < height;
     this.box.classList.toggle('below', below);
     const boxLeft = Math.max(bounds.left, Math.min(left - this.box.offsetWidth / 2, bounds.right - this.box.offsetWidth));
@@ -257,6 +301,8 @@ export class Tooltip {
 
   hide() {
     this.box.hidden = true;
+    this.guide.hidden = true;
+    this.content = undefined;
     this.sourceId = this.currentId = undefined;
   }
 
@@ -278,6 +324,7 @@ export class Tooltip {
     this.meta2d.emitter.off('scale', this.reposition);
     this.meta2d.emitter.off('resizeView', this.reposition);
     this.box.remove();
+    this.guide.remove();
     this.style.remove();
   }
 }

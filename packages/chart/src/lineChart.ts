@@ -21,6 +21,10 @@ export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
     ctx.strokeStyle = colors[seriesIndex % colors.length];
     ctx.fillStyle = ctx.strokeStyle;
     ctx.lineWidth = Math.max(1, pen.lineWidth || 2);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // 密集采样只绘线，孤立点和稀疏序列仍有可辨识的实心标记。
+    const showPoints = count <= 24;
     ctx.beginPath();
     ctx.moveTo(points[0].x, points[0].y);
     if (pen.smooth && points.length > 2) {
@@ -37,10 +41,10 @@ export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
       points.slice(1).forEach((point) => ctx.lineTo(point.x, point.y));
     }
     ctx.stroke();
-    points.forEach((point) => {
+    if (showPoints) points.forEach((point) => {
       ctx.beginPath();
-      ctx.arc(point.x, point.y, Math.max(2, (pen.lineWidth || 2) * 1.5), 0, Math.PI * 2);
-      ctx.fillStyle = '#fff';
+      ctx.arc(point.x, point.y, Math.max(2.5, (pen.lineWidth || 2) * 1.25), 0, Math.PI * 2);
+      ctx.fillStyle = colors[seriesIndex % colors.length];
       ctx.fill();
       ctx.strokeStyle = colors[seriesIndex % colors.length];
       ctx.stroke();

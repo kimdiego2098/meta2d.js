@@ -21,10 +21,17 @@ function font(pen: ChartPen, axis: 'xAxis' | 'yAxis') {
   });
 }
 
-/** 完整时间拆成日期与时间两行，保留毫秒和时区，不通过截断隐藏实际采样时刻。 */
-function labelLines(value: string): string[] {
-  const timestamp = /^(\d{4}-\d{2}-\d{2})[T ](.+)$/.exec(value);
-  return timestamp ? [timestamp[1], timestamp[2]] : value.split('\n');
+/** 时间轴按当前窗口选择读数密度，完整采样时间仍由原始标签和悬浮提示保留。 */
+function timeLabels(values: string[]): string[][] {
+  const timestamps = values.map(value => /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?/.exec(value));
+  if (!timestamps.length || timestamps.some(value => !value)) return values.map(value => value.split('\n'));
+  const sameDay = timestamps.every(value => value![1] === timestamps[0]![1]);
+  const sameMinute = sameDay && timestamps.every(value => value![2] === timestamps[0]![2]);
+  const sameSecond = sameMinute && timestamps.every(value => value![3] === timestamps[0]![3]);
+  return timestamps.map((value, index) => {
+    const time = value![2] + (sameMinute && value![3] ? ':' + value![3] : '') + (sameSecond && value![4] ? value![4] : '');
+    return !sameDay || index === 0 ? [value![1], time] : [time];
+  });
 }
 
 /** 绘制折线图/柱状图共用的坐标轴，并返回绘图区和刻度范围。 */
@@ -51,7 +58,7 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   range.max = maximum;
   range.interval = (maximum - minimum) / split;
   const yLabel = pen.yAxis?.axisLabel;
-  const labels = (pen.xAxisData || []).map(labelLines);
+  const labels = timeLabels(pen.xAxisData || []);
   const xLabel = pen.xAxis?.axisLabel;
   const xFontSize = xLabel?.fontSize || pen.fontSize || 12;
   const yFontSize = yLabel?.fontSize || pen.fontSize || 12;
@@ -76,7 +83,7 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   };
 
   ctx.lineWidth = 1 * scale;
-  ctx.strokeStyle = pen.yAxis?.lineStyle?.color || '#E9E9E9';
+  ctx.strokeStyle = pen.yAxis?.lineStyle?.color || '#E8EDF4';
   ctx.fillStyle = yLabel?.fontColor || pen.color || '#BFBFBF';
   ctx.font = font(pen, 'yAxis');
   ctx.textAlign = 'right';
@@ -86,8 +93,7 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
     ctx.fillText(ticks[i], rect.x - 10 * scale, y);
     if (i < split) {
       ctx.save();
-      ctx.globalAlpha = 0.8;
-      ctx.setLineDash([2 * scale, 2 * scale]);
+      ctx.setLineDash(pen.yAxis?.lineStyle?.type === 'dashed' ? [4 * scale, 4 * scale] : pen.yAxis?.lineStyle?.type === 'dotted' ? [1 * scale, 3 * scale] : []);
       ctx.beginPath();
       ctx.moveTo(rect.x, y);
       ctx.lineTo(rect.x + rect.width, y);
@@ -109,15 +115,17 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   ctx.fillStyle = pen.xAxis?.axisLabel?.fontColor || pen.color || '#BFBFBF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  let previousRight = x - 8 * scale;
+  let previousRight = x - 16 * scale;
+  let previousCenter = -Infinity;
   labels.forEach((lines, index) => {
     const center = rect.x + ((index + 0.5) * rect.width) / count;
-    // 保留原采样索引，只稀疏绘制不相交的文字，不改变系列点位或作者标签。
-    if (center < previousRight + 8 * scale) return;
+    // 时间刻度至少相隔一百个设计像素，只减少标签，不改变系列点位或作者原始时间。
+    if (center - previousCenter < 100 * scale || center < previousRight + 16 * scale) return;
     const half = Math.max(0, ...lines.map(line => ctx.measureText(line).width)) / 2;
-    if (center - half < x || center + half > x + width || center - half < previousRight + 8 * scale) return;
+    if (center - half < x || center + half > x + width || center - half < previousRight + 16 * scale) return;
     for (let line = 0; line < lines.length; line++) ctx.fillText(lines[line], center, rect.y + rect.height + 8 * scale + line * xLineHeight);
     previousRight = center + half;
+    previousCenter = center;
   });
   ctx.restore();
   return { rect, range };
