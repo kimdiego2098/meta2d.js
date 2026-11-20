@@ -1310,11 +1310,6 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     return;
   }
 
-  // 异步回调期间可能新增重复连线或使锚点失效，提交前必须再次校验。
-  if (!validateDrawingLine()) {
-    return;
-  }
-
   let add: Pen[];
   let beforeUpdate: Pen[];
   let update: Pen[];
@@ -1364,7 +1359,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
       }
     };
     const storedLine = this.penMap.get(line.id);
-    storedLine && recordBeforeUpdate(storedLine);
+    // 线自身不新增反向连接，保留其未声明的 connectedLines，节点仍需空集合以撤回新增引用。
+    storedLine && beforeUpdateMap.set(storedLine.id, patchClone(storedLine, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
 
     // 只有明确拖动首端或尾端时才重建连接关系。普通拐点 / 控制点拖动没有端点方向，
     // 不能默认按尾端处理，否则会把尾端的连接关系错误地改写或清除。

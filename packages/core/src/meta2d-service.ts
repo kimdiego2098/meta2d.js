@@ -44,9 +44,13 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
   const coordinatesY = [...sourceY].sort((a, b) => a - b);
 
   if (this.guideLines) {
+    // 辅助线仍对齐整个选区的边界，图元吸附才使用各成员的独立坐标。
+    const boundary = this.activeBoundary;
+    const guideCoordinatesX = [boundary.x, boundary.pivot.x, boundary.ex].sort((a, b) => a - b);
+    const guideCoordinatesY = [boundary.y, boundary.pivot.y, boundary.ey].sort((a, b) => a - b);
     for (const line of this.guideLines) {
       if (line.isVertical) {
-        const offset = nearestSnapOffset(coordinatesY, line.pos, y);
+        const offset = nearestSnapOffset(guideCoordinatesY, line.pos, y);
         if (Math.abs(offset) <= minY) {
           minY = Math.abs(offset);
           offsetY = offset;
@@ -56,7 +60,7 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
         continue;
       }
 
-      const offset = nearestSnapOffset(coordinatesX, line.pos, x);
+      const offset = nearestSnapOffset(guideCoordinatesX, line.pos, x);
       if (Math.abs(offset) <= minX) {
         minX = Math.abs(offset);
         offsetX = offset;
