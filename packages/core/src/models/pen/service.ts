@@ -10,7 +10,7 @@ import { Gradient } from './types';
 import { GradientType, Align } from './const';
 import { defaultAnchorFns } from './handle';
 import { getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
-import { AnchorMode, Mode, type Options } from '../../types';
+import { AnchorMode, Mode, PlayState, type Options } from '../../types';
 
 const ellipsis = '...';
 
@@ -579,6 +579,11 @@ export function dealData(pens: Pen[], penMap?: Map<string, any>) {
       if (anchors?.length) {
         pen.anchors = anchors;
       }
+    }
+
+    // 打开、粘贴和增量新增共用初始化；运行播放状态不继承外部数据，也不重置已有图元。
+    if (pen.type === 'gif') {
+      pen.play = pen.autoPlay ? PlayState.Playing : PlayState.None;
     }
 
     if (penMap) {

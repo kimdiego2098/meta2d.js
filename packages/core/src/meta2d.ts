@@ -1451,14 +1451,6 @@ export class Meta2d extends HTMLElement {
       this.data.scale = 1;
     }
     const animatePens = dealData(this.data.pens, this.penMap);
-    // 设置 GIF 初始播放状态：只根据 autoPlay 配置决定
-    // pen.play 是运行时属性，不从图纸数据加载
-    for (const pen of this.penMap.values()) {
-      if (pen.type === 'gif') {
-        // 根据 autoPlay 设置初始播放状态
-        pen.play = pen.autoPlay ? PlayState.Playing : PlayState.None;
-      }
-    }
     this.initMessageEvents();
     this.data.paths && getPathBBoxs(this.data.paths);
     // 项目初始化函数
@@ -2422,9 +2414,6 @@ export class Meta2d extends HTMLElement {
     for (const pen of pens) {
       if (pen.image) {
         if (pen.type === 'gif') {
-          if (pen.autoPlay) {
-            pen.play = PlayState.Playing;
-          }
           if (this.imageStates[pen.image]) {
             gifPens.push(patchClone(pen, { image: pen.image, play: pen.play }));
           } else {
@@ -4842,24 +4831,32 @@ export class Meta2d extends HTMLElement {
       animateAction = WorkerMessage.StopAnimate;
     }
 
-    const gifPenIds = [];
+    const renderPenIds = [];
     const animatePenIds = [];
     const animationMap: { [penId: string]: Animation } = {};
     const connectedLines: { [peiId: string]: ConnectLine[] } = {};
 
     for (const pen of pens) {
-      // 处理 GIF 播放状态
+      // GIF 与普通动画共用绘制播放状态，混合目标只发送一批状态消息。
       if (pen.type === 'gif') {
         pen.play = state;
-        gifPenIds.push(pen.id);
+        renderPenIds.push(pen.id);
       }
 
       // 处理普通动画
-      if (!pen.animations) {
+      if (!pen.animations?.length) {
         continue;
       }
 
+      if (pen.type !== 'gif') {
+        pen.play = state;
+        renderPenIds.push(pen.id);
+      }
       animatePenIds.push(pen.id);
+      // 暂停和停止只需要目标身份，不重选动画或重复克隆定义与连接拓扑。
+      if (state !== PlayState.Playing) {
+        continue;
+      }
       if (options?.currentAnimation != undefined) {
         animationMap[pen.id] = pen.animations[options.currentAnimation];
         pen.currentAnimation = options.currentAnimation;
@@ -4875,14 +4872,16 @@ export class Meta2d extends HTMLElement {
       }
     }
 
-    // 发送 GIF 播放状态更新到 render Worker
-    if (gifPenIds.length) {
-      this.renderWorker.postMessage({ action: WorkerMessage.UpdateAnimateState, penIds: gifPenIds, state });
+    // 绘制器依据 play 决定是否显示普通连线动画，不能只通知 GIF 播放器。
+    if (renderPenIds.length) {
+      this.renderWorker.postMessage({ action: WorkerMessage.UpdateAnimateState, penIds: renderPenIds, state });
     }
 
     // 发送普通动画控制到 calc Worker
     if (animatePenIds.length) {
-      this.calcWorker.postMessage({ action: animateAction, penIds: animatePenIds, animationMap, connectedLines });
+      this.calcWorker.postMessage(state === PlayState.Playing
+        ? { action: animateAction, penIds: animatePenIds, animationMap, connectedLines }
+        : { action: animateAction, penIds: animatePenIds });
     }
   }
 
