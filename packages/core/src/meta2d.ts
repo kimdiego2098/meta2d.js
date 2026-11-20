@@ -21,7 +21,7 @@ import {
   InteractionMode,
 } from './types';
 import { RotateCursors, collaboratePageKeys, defaultOptions } from './const';
-import { copy, cut, KeydownFns, paste, translatePens } from './meta2d-keyevent';
+import { KeydownFns, translatePens } from './meta2d-keyevent';
 import { loadImages, messageFns, perfWaiters } from './meta2d-message';
 import { PerfReport } from './perf/types';
 import { probe } from './perf/probe';
@@ -108,8 +108,11 @@ import {
   TextDecoration,
   gradientToCss,
   getAllPens,
+  makePensId,
+  outermostPens,
   flipPen,
   translatePen,
+  translateRect,
   Padding,
   PenCategory,
   ConnectLine,
@@ -163,6 +166,18 @@ const ProgressiveStartTimeout = 1500;
 
 /** 连线路径和固定边距共同决定外框，样式变更也必须同步拾取网格与局部重绘区域。 */
 const LineBoundsProps = ['lineWidth', 'fromArrow', 'toArrow', 'fromArrowSize', 'toArrowSize', 'lineSmooth', 'type', 'close'];
+/** 原生剪贴板的存储键只归属图形数据，不与宿主业务剪贴板共用。 */
+const ClipboardName = 'le5le-clipboard';
+
+/** 新增校验与提交共享同一资格，资源准备和业务根历史在提交所在的同步段内完成。 */
+export interface AddPensOptions {
+  /** 异步校验结束后重新判断宿主是否仍允许本次新增。 */
+  shouldCommit?: () => boolean;
+  /** 图元入库前同步登记其依赖资源，校验被拒绝时不产生准备副作用。 */
+  beforeCommit?: () => void;
+  /** 原生图元与历史已登记后同步提交宿主扩展，之后才结束新增调用。 */
+  onCommitted?: () => void;
+}
 
 /**
  * setValue 队列的差量条目（见 Meta2d.valsToPens 的 partial）。
@@ -505,9 +520,112 @@ export class Meta2d extends HTMLElement {
     return ['theme', 'rule', 'scroll'];
   }
 
-  onCopy = copy.bind(this);
-  onCut = cut.bind(this);
-  onPaste = paste.bind(this);
+  onCopy = async (e?: KeyboardEvent | ClipboardEvent) => {
+    if (!this.activePens?.length) {
+      return;
+    }
+    if (e && 'key' in e && !e.ctrlKey && !e.metaKey) {
+      return;
+    }
+
+    // 剪贴板里就是完整的一份：选中图元连同全部子孙，先序（父在前）。
+    // 先去掉祖先也被选中的图元，否则子图元可能排在父图元前面，粘贴后层级就不是「父在前」了。
+    const add: Pen[] = getAllPens(this.penMap, outermostPens(this.penMap, this.activePens)).map((pen) =>
+      structuredClone(pen),
+    );
+
+    if (!this.activeBoundary.pivot) {
+      this.activeBoundary.pivot = {
+        x: this.activeBoundary.x + this.activeBoundary.width / 2,
+        y: this.activeBoundary.y + this.activeBoundary.height / 2,
+      };
+    }
+
+    const clipboard = JSON.stringify({
+      povit: this.activeBoundary.pivot,
+      pens: add,
+    });
+
+    if (this.options.clipboard !== false && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(clipboard);
+      } catch {
+        localStorage.setItem(ClipboardName, clipboard);
+      }
+    } else {
+      localStorage.setItem(ClipboardName, clipboard);
+    }
+    this.emitter.emit('copy', { pens: add, source: 'clipboard' });
+  };
+
+  onCut = (e?: KeyboardEvent) => {
+    if (e && !e.ctrlKey && !e.metaKey) {
+      return;
+    }
+
+    void this.onCopy();
+    if (this.activePens.length) {
+      void this.deletePens(this.activePens, Mode.Edit);
+    }
+  };
+
+  onPaste = async (e?: KeyboardEvent) => {
+    let clipboardText: string;
+    if (this.options.clipboard !== false && navigator.clipboard) {
+      try {
+        clipboardText = await navigator.clipboard.readText();
+      } catch {
+        clipboardText = localStorage.getItem(ClipboardName);
+      }
+    } else {
+      clipboardText = localStorage.getItem(ClipboardName);
+    }
+
+    let clipboard: any;
+    if (clipboardText) {
+      try {
+        clipboard = JSON.parse(clipboardText);
+      } catch {
+        return;
+      }
+    }
+
+    if (!clipboard?.povit) {
+      return;
+    }
+
+    let position = this.mousePos;
+    if (e?.altKey) {
+      // 视图中心粘贴
+      position = {
+        x: (this.clientRect.width / 2 - this.data.x) / this.data.scale,
+        y: (this.clientRect.height / 2 - this.data.y) / this.data.scale,
+      };
+    } else if (e?.shiftKey) {
+      // 原位粘贴
+      position = clipboard.povit;
+    }
+
+    let dx = position?.x - clipboard.povit.x;
+    let dy = position?.y - clipboard.povit.y;
+    if (!e || isNaN(dx) || isNaN(dy)) {
+      dx = 20;
+      dy = 20;
+    }
+
+    // copy 时已经带上全部子孙；不能再根据旧 id 从当前画布查找，否则可能产生重复子图元。
+    const add: Pen[] = [];
+    for (const pen of clipboard.pens) {
+      const item = structuredClone(pen);
+      translateRect(item, dx, dy);
+      add.push(item);
+    }
+
+    makePensId(add);
+    if (await this.addPens(add, Mode.Edit)) {
+      this.emitter.emit('paste', { pens: add });
+    }
+  };
 
   constructor() {
     super();
@@ -1091,6 +1209,15 @@ export class Meta2d extends HTMLElement {
 
   private createRenderWorker() {
     this.renderWorker = this.createWorker('render', new URL('./workers/render/index.ts', import.meta.url));
+    // Worker 崩溃或消息解码失败时，结束图片请求，避免调用方永久等待。
+    const failImages = () => {
+      for (const callback of this.toPngCallbacks.values()) {
+        callback(new ArrayBuffer(0), '图片渲染线程异常');
+      }
+      this.toPngCallbacks.clear();
+    };
+    this.renderWorker.addEventListener('error', failImages);
+    this.renderWorker.addEventListener('messageerror', failImages);
     const Offscreen = this.renderCanvas.transferControlToOffscreen();
     this.renderWorker.postMessage(
       { action: WorkerMessage.Init, canvas: Offscreen, dpr: this.dpr, options: this.options },
@@ -1878,7 +2005,7 @@ export class Meta2d extends HTMLElement {
     const data = structuredClone(this.data);
     const pens = Array.from(this.penMap.values()).sort((a, b) => a.index - b.index);
     for (const pen of pens) {
-      
+
       // 克隆图元对象，避免修改 penMap 中的原始数据
       const clonedPen = structuredClone(pen);
       delete clonedPen.index;
@@ -2146,11 +2273,25 @@ export class Meta2d extends HTMLElement {
     return out;
   }
 
-  async addPens(pens: Pen[], mode?: Mode, parentId?: string) {
-    dealData(pens, this.penMap);
-    if (!mode && this.beforeAdd && !(await this.beforeAdd(pens))) {
-      return;
+  /** 校验通过后在同一同步段提交图元、依赖资源与宿主扩展，取消不会留下半份新增。 */
+  async addPens(pens: Pen[], mode?: Mode, parentId?: string, options?: AddPensOptions) {
+    if (!pens?.length) {
+      return false;
     }
+    const document = this.data;
+    const parentIdentity = parentId && this.penMap.get(parentId);
+    if (options?.shouldCommit?.() === false || parentId && !parentIdentity) {
+      return false;
+    }
+    // 同步校验不引入微任务间隙；异步校验后复核文档、父项与宿主资格。
+    let accepted = this.beforeAdd?.(pens);
+    if (accepted && typeof accepted !== 'boolean') accepted = await accepted;
+    if (accepted === false || !this.isConnected || this.data !== document ||
+        parentId && this.penMap.get(parentId) !== parentIdentity || options?.shouldCommit?.() === false) {
+      return false;
+    }
+    options?.beforeCommit?.();
+    dealData(pens, this.penMap);
 
     let beforeUpdate: Pen[];
     let update: Pen[];
@@ -2301,6 +2442,8 @@ export class Meta2d extends HTMLElement {
 
     // 同一图元可能因为 image 和 background 被推进去两次；loadImages 按 id 逐个处理，这里去重
     loadImages.call(this, Array.from(new Set(needLoadImages)));
+    options?.onCommitted?.();
+    return true;
   }
 
   async deletePens(pens: Pen[], mode?: Mode) {
@@ -2475,7 +2618,8 @@ export class Meta2d extends HTMLElement {
     return seq;
   }
 
-  undo() {
+  /** 宿主恢复根配置时可延后通知，避免图元恢复早于完整事务发布。 */
+  undo(preventEvent = false) {
     const action = this.getUndoAction();
     if (action) {
       this.patch(action.remove, action.add, action.update, action.beforeUpdate);
@@ -2504,10 +2648,12 @@ export class Meta2d extends HTMLElement {
           clear: true,
         });
       }
+      if (!preventEvent) this.emitter.emit('undo', { action });
     }
   }
 
-  redo() {
+  /** 宿主恢复根配置时可延后通知，重做完成事件由事务所有者统一发布。 */
+  redo(preventEvent = false) {
     const action = this.getRedoAction();
     if (action) {
       this.patch(action.add, action.remove, action.beforeUpdate, action.update);
@@ -2536,6 +2682,7 @@ export class Meta2d extends HTMLElement {
           clear: true,
         });
       }
+      if (!preventEvent) this.emitter.emit('redo', { action });
     }
   }
 
@@ -4482,56 +4629,89 @@ export class Meta2d extends HTMLElement {
     }
   }
 
+  /** 指定图元自动包含组合后代，导出不改变画布状态。 */
+  async pensToImage(
+    pens: Pen[],
+    options: { padding?: Padding; maxWidth?: number; backgroundImage?: boolean } = {},
+  ): Promise<Blob> {
+    if (!pens?.length || pens.some((pen) => !pen?.id || !this.penMap.has(pen.id))) {
+      throw new Error('请传入当前画布中的有效图元');
+    }
+    const targets = getAllPens(this.penMap, outermostPens(this.penMap, pens)).sort((a, b) => (a.index || 0) - (b.index || 0));
+    return new Promise<Blob>((resolve, reject) => {
+      void this.toPng({ ...options, padding: options.padding ?? 2, pens: targets, pensOnly: true }, (buffer, error) => {
+        if (error || !buffer?.byteLength) reject(new Error(error || '图片导出失败'));
+        else resolve(new Blob([buffer], { type: 'image/png' }));
+      }).catch(reject);
+    });
+  }
+
+  /** 整页与选区共用公开导出入口，宿主扩展可以统一准备资源和取消资格。 */
   async toPng(
-    params: {
-      pens?: Pen[];
-      padding?: Padding;
-      backgroundImage?: boolean;
-      maxWidth?: number;
-    } = {},
+    params: { pens?: Pen[]; padding?: Padding; maxWidth?: number; backgroundImage?: boolean; pensOnly?: boolean } = {},
     callback?: (buffer: ArrayBuffer, error?: string) => void,
   ) {
-    // 分批打开还没补完时，render 手里还缺视口外的图元，导出的图会缺一块
-    await this.whenLoaded();
-    const pens: any[] = [];
-    const imgMap: { [key: string]: ImageBitmap } = {};
+    return this.exportImage(params, callback);
+  }
+
+  /** 原生截图请求只转移本次自有位图，失败与取消共用回调登记。 */
+  private async exportImage(
+    params: NonNullable<Parameters<Meta2d['toPng']>[0]>,
+    callback?: (buffer: ArrayBuffer, error?: string) => void,
+  ) {
+    const pensOnly = params.pensOnly === true;
+    const requestId = ++this.toPngRequestId;
+    if (callback) this.toPngCallbacks.set(requestId, callback);
     const imageBitmaps: ImageBitmap[] = [];
-    if (!params.pens) {
-      params.pens = [];
-      for (const pen of this.penMap.values()) {
-        params.pens.push(pen);
-      }
-    }
-    if (params.pens) {
-      for (const pen of params.pens) {
-        pens.push(pen.id);
-
-        if (pen.category === PenCategory.HtmlElement) {
-          let imageBitmap: ImageBitmap | undefined;
-          if (toPngFns[pen.type]) {
-            imageBitmap = await toPngFns[pen.type].call(this, pen);
-          } else {
-            const blob = await snapdom.toBlob(this.componentElementMap.get(pen.id), { type: 'png' });
-            imageBitmap = await createImageBitmap(blob);
-          }
-
-          // DOM 图元允许导出失败并返回空结果，不能把 undefined 放入 Worker 的传输列表。
-          if (!imageBitmap) {
-            continue;
-          }
-          imgMap[pen.id] = imageBitmap;
-          imageBitmaps.push(imageBitmap);
+    try {
+      // 分批打开还没补完时，render 手里还缺视口外的图元，导出的图会缺一块
+      await this.whenLoaded();
+      if (callback && !this.toPngCallbacks.has(requestId)) return;
+      const pens: string[] = [];
+      const imgMap: { [key: string]: ImageBitmap } = {};
+      if (!params.pens) {
+        params.pens = [];
+        for (const pen of this.penMap.values()) {
+          params.pens.push(pen);
         }
       }
-    }
+      if (params.pens) {
+        for (const pen of params.pens) {
+          pens.push(pen.id);
 
-    const requestId = ++this.toPngRequestId;
-    const requestParams = { ...params, requestId };
-    requestParams.pens = pens.length ? pens : undefined;
-    if (callback) {
-      this.toPngCallbacks.set(requestId, callback);
+          if (pen.category === PenCategory.HtmlElement) {
+            let imageBitmap: ImageBitmap | undefined;
+            if (toPngFns[pen.type]) {
+              imageBitmap = await toPngFns[pen.type].call(this, pen);
+            } else {
+              const blob = await snapdom.toBlob(this.componentElementMap.get(pen.id), { type: 'png' });
+              imageBitmap = await createImageBitmap(blob);
+            }
+
+            // DOM 图元允许导出失败并返回空结果，不能把 undefined 放入 Worker 的传输列表。
+            if (!imageBitmap) {
+              if (pensOnly) throw new Error('DOM 图元截图失败');
+              continue;
+            }
+            imgMap[pen.id] = imageBitmap;
+            imageBitmaps.push(imageBitmap);
+          }
+        }
+      }
+
+      const requestParams = { ...params, requestId, pensOnly, pens: pens.length ? pens : undefined };
+      if (callback && !this.toPngCallbacks.has(requestId)) {
+        imageBitmaps.forEach((bitmap) => bitmap.close());
+        return;
+      }
+      this.renderWorker.postMessage({ action: WorkerMessage.ToPng, params: requestParams, imgMap }, imageBitmaps);
+    } catch (error) {
+      imageBitmaps.forEach((bitmap) => bitmap.close());
+      const pending = this.toPngCallbacks.get(requestId);
+      this.toPngCallbacks.delete(requestId);
+      if (pending) pending(new ArrayBuffer(0), error instanceof Error ? error.message : '图片导出失败');
+      else if (!callback) throw error;
     }
-    this.renderWorker.postMessage({ action: WorkerMessage.ToPng, params: requestParams, imgMap }, imageBitmaps);
   }
 
   async toSvg(defs?: string[]): Promise<void> {

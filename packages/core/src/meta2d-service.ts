@@ -1,6 +1,23 @@
 import { Meta2d } from './meta2d';
 import { Pen, PenCategory } from './models';
 
+/** 有序边界只比较目标两侧最近的坐标，多选数量不会放大每个候选图元的扫描成本。 */
+function nearestSnapOffset(coordinates: number[], target: number, translation: number): number {
+  const position = target - translation;
+  let start = 0;
+  let end = coordinates.length;
+  while (start < end) {
+    const middle = (start + end) >>> 1;
+    if (coordinates[middle] < position) start = middle + 1;
+    else end = middle;
+  }
+  const next = coordinates[start];
+  const previous = coordinates[start - 1];
+  const source = next === undefined || previous !== undefined && position - previous < next - position ? previous : next;
+  return source + translation - target;
+}
+
+/** 吸附使用真实坐标和最近候选，选区边界与坐标索引在本次移动中只计算一次。 */
 export function snapToPen(this: Meta2d, x: number, y: number) {
   let offsetX = 0;
   let offsetY = 0;
@@ -9,96 +26,90 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
 
   let minX = 10;
   let minY = 10;
+  let guideX = false;
+  let guideY = false;
+  const activeIdSet = new Set<string>();
+  const sourceX = new Set<number>();
+  const sourceY = new Set<number>();
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const pen of this.activePens) {
+    activeIdSet.add(pen.id);
+    sourceX.add(pen.x).add(pen.pivot?.x ?? pen.x + pen.width / 2).add(pen.ex);
+    sourceY.add(pen.y).add(pen.pivot?.y ?? pen.y + pen.height / 2).add(pen.ey);
+    left = Math.min(left, pen.x); top = Math.min(top, pen.y);
+    right = Math.max(right, pen.ex); bottom = Math.max(bottom, pen.ey);
+  }
+  if (!activeIdSet.size) return { offsetX, offsetY };
+  const coordinatesX = [...sourceX].sort((a, b) => a - b);
+  const coordinatesY = [...sourceY].sort((a, b) => a - b);
 
   if (this.guideLines) {
     for (const line of this.guideLines) {
       if (line.isVertical) {
-        const srcY = [this.activeBoundary.y, this.activeBoundary.pivot.y, this.activeBoundary.ey];
-        for (const sy of srcY) {
-          let offset = sy + y - line.pos;
-          if (Math.abs(offset) <= minY) {
-            minY = Math.abs(offset);
-            offsetY = offset;
-          }
+        const offset = nearestSnapOffset(coordinatesY, line.pos, y);
+        if (Math.abs(offset) <= minY) {
+          minY = Math.abs(offset);
+          offsetY = offset;
+          guideY = true;
         }
 
         continue;
       }
 
-      const srcX = [this.activeBoundary.x, this.activeBoundary.pivot.x, this.activeBoundary.ex];
-      for (const sx of srcX) {
-        let offset = sx + x - line.pos;
-        if (Math.abs(offset) <= minX) {
-          minX = Math.abs(offset);
-          offsetX = offset;
-        }
+      const offset = nearestSnapOffset(coordinatesX, line.pos, x);
+      if (Math.abs(offset) <= minX) {
+        minX = Math.abs(offset);
+        offsetX = offset;
+        guideX = true;
       }
     }
   }
 
   // 辅助线的优先级最高
-  if (offsetX !== 0 && offsetY !== 0) {
+  if (guideX && guideY) {
     return {
       offsetX,
       offsetY,
     };
   }
 
-  // 本函数在拖拽过程中每个 mousemove 调一次，循环体跑满 penMap。
-  // 原来这里是 `activePens.find(...)` + `inViewPenIds.includes(...)`，两个都是线性扫：
-  // 2 万图元 + 1.8 万在视口内时约 2.4e8 次字符串比较/次。两者都换成 O(1)。
-  const activeIdSet = new Set<string>();
-  for (const item of this.activePens) {
-    activeIdSet.add(item.id);
-  }
+  // 可见性和选区身份均使用已有集合，候选边界在最终命中后才构造。
   const inViewSet = this.inViewPenIdSet;
+  let xTarget: Pen, yTarget: Pen;
+  let targetX: number, targetY: number;
 
   for (const [, pen] of this.penMap) {
     if (pen.category === PenCategory.Line || activeIdSet.has(pen.id) || !inViewSet.has(pen.id)) {
       continue;
     }
 
-    if (offsetX === 0) {
-      const srcX = [this.activeBoundary.x, this.activeBoundary.pivot.x, this.activeBoundary.ex];
-      const dstX = [pen.x, pen.pivot.x, pen.ex];
-      for (const sx of srcX) {
-        for (const dx of dstX) {
-          let offset = sx + x - dx;
-          if (Math.abs(offset) <= minX) {
-            minX = Math.abs(offset);
-            offsetX = offset;
-            xLine = {
-              x: dx,
-              y: Math.min(pen.y, this.activeBoundary.y + y),
-              ex: dx,
-              ey: Math.max(pen.ey, this.activeBoundary.ey + y),
-            };
-          }
+    if (!guideX) {
+      for (const dx of [pen.x, pen.pivot?.x ?? pen.x + pen.width / 2, pen.ex]) {
+        const offset = nearestSnapOffset(coordinatesX, dx, x);
+        if (Math.abs(offset) <= minX) {
+          minX = Math.abs(offset);
+          offsetX = offset;
+          xTarget = pen;
+          targetX = dx;
         }
       }
     }
 
-    if (offsetY === 0) {
-      const srcY = [this.activeBoundary.y, this.activeBoundary.pivot.y, this.activeBoundary.ey];
-      const dstY = [pen.y, pen.pivot.y, pen.ey];
-      for (const sy of srcY) {
-        for (const dy of dstY) {
-          let offset = sy + y - dy;
-          if (Math.abs(offset) <= minY) {
-            minY = Math.abs(offset);
-            offsetY = offset;
-            yLine = {
-              x: Math.min(pen.x, this.activeBoundary.x + x),
-              y: dy,
-              ex: Math.max(pen.ex, this.activeBoundary.ex + x),
-              ey: dy,
-            };
-          }
+    if (!guideY) {
+      for (const dy of [pen.y, pen.pivot?.y ?? pen.y + pen.height / 2, pen.ey]) {
+        const offset = nearestSnapOffset(coordinatesY, dy, y);
+        if (Math.abs(offset) <= minY) {
+          minY = Math.abs(offset);
+          offsetY = offset;
+          yTarget = pen;
+          targetY = dy;
         }
       }
     }
   }
 
+  if (xTarget) xLine = { x: targetX, y: Math.min(xTarget.y, top + y), ex: targetX, ey: Math.max(xTarget.ey, bottom + y) };
+  if (yTarget) yLine = { x: Math.min(yTarget.x, left + x), y: targetY, ex: Math.max(yTarget.ex, right + x), ey: targetY };
   return {
     offsetX,
     offsetY,

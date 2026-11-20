@@ -1004,14 +1004,15 @@ function flushPick(this: Meta2d): void {
     return;
   }
   const state = this.interactionStateMachine.state;
-  // 新建连线时解析重合的已连接端点；已有连线重连仍保留原来的端点编辑语义。
+  // 开始编辑时保留源端点的拾取；拖动后按被修改端点的方向解析目标图元锚点。
   const connectFrom = !this.editingAnchor && this.options.mode === Mode.Edit
     ? state === InteractionMode.None
       ? true
-      : (state === InteractionMode.DrawingLine || state === InteractionMode.DrawingLineReady) &&
-          !this.activePens?.some((pen) => pen.category === PenCategory.Line)
-        ? false
-        : undefined
+      : state === InteractionMode.DrawingLineDragAnchor
+        ? getDragAnchorType.call(this) === DragAnchorType.From
+        : state === InteractionMode.DrawingLine || state === InteractionMode.DrawingLineReady
+          ? this.drawingLineDragFrom
+          : undefined
     : undefined;
   this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom });
 }
@@ -1224,7 +1225,8 @@ function handleDrawingLineDragMove(this: Meta2d): void {
     render: true,
   });
 
-  this.setOptions({ anchorMode: AnchorMode.Drawline });
+  // 端点重连临时启用连线模式，同时保留用户的悬停锚点显示设置。
+  this.setOptions({ anchorMode: (this.options.anchorMode & AnchorMode.Hover) | AnchorMode.Drawline });
   this.interactionStateMachine.transition(InteractionMode.DrawingLine);
 }
 
@@ -1288,7 +1290,7 @@ function handleDrawingLineDragAnchor(this: Meta2d): void {
       getDragAnchorType.call(this) !== DragAnchorType.None &&
       this.options.anchorMode !== AnchorMode.Drawline
     ) {
-      this.setOptions({ anchorMode: AnchorMode.Drawline });
+      this.setOptions({ anchorMode: (this.options.anchorMode & AnchorMode.Hover) | AnchorMode.Drawline });
     }
   }
 
@@ -1996,16 +1998,20 @@ export function dragPensDone(
     // 只取最外层再展开：父图元与子图元同时选中时子图元只复制一份，且顺序是先序（父在前）
     const pens = getAllPens(this.penMap, outermostPens(this.penMap, this.activePens));
     for (const pen of pens) {
-      if (pen.autoPlay) {
-        pen.play = PlayState.Playing;
-      }
       const item = structuredClone(pen);
+      if (item.autoPlay) {
+        item.play = PlayState.Playing;
+      }
       translateRect(item, dx, dy);
       add.push(item);
     }
 
     makePensId(add);
-    this.addPens(add, Mode.Edit, this.dropPen?.id);
+    void this.addPens(add, Mode.Edit, this.dropPen?.id).then((added) => {
+      if (added) {
+        this.emitter.emit('copy', { pens: add, source: 'drag' });
+      }
+    });
 
     this.draggingPens = undefined;
 

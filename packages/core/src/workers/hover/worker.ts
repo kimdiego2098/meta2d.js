@@ -2210,9 +2210,9 @@ function renderText(ctx: CanvasRenderingContext2D, pen: Pen) {
 
 function renderSnap() {
   ctx.save();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = options.activeColor;
-  ctx.setLineDash([6, 3]);
+  ctx.lineWidth = 1 / (data.scale || 1);
+  ctx.strokeStyle = options.snapLineColor;
+  ctx.setLineDash(options.snapLineDash ?? []);
   if (snap.xLine) {
     ctx.beginPath();
     ctx.moveTo(snap.xLine.x, snap.xLine.y);
