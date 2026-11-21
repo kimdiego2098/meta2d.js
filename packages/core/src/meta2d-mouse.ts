@@ -2311,8 +2311,13 @@ export function scaleCanvas(this: Meta2d, scale: number, mouse: Point) {
   const baseY = (mouseY - this.data.y) / this.data.scale;
 
   // 计算画布偏移，保证原始坐标 baseX/baseY 缩放后仍固定在鼠标点位置
-  const x = mouseX - baseX * scale;
-  const y = mouseY - baseY * scale;
+  let x = mouseX - baseX * scale;
+  let y = mouseY - baseY * scale;
+  if (this.constrainViewPosition) {
+    const position = this.constrainViewPosition(x, y, scale);
+    x = position.x;
+    y = position.y;
+  }
 
   this.data.x = x;
   this.data.y = y;

@@ -353,6 +353,9 @@ export class Meta2d extends HTMLElement {
   activePens: Pen[] = [];
   activeBoundary: Rect;
 
+  /** 宿主可在广播视口前约束位置；回调只属于当前实例，不进入文档或 Worker。 */
+  constrainViewPosition?: (x: number, y: number, scale: number) => Point;
+
   lineType = 'curve';
   /** 当前正在创建或重连的连线类型，避免已有连线被全局 lineType 覆盖。 */
   drawingLineType?: string;
@@ -2711,6 +2714,12 @@ export class Meta2d extends HTMLElement {
    * 鹰眼地图拖动视口框时使用该方法，避免把地图坐标误当成图元坐标。
    */
   setViewPosition(x: number, y: number) {
+    if (this.constrainViewPosition) {
+      const position = this.constrainViewPosition(x, y, this.data.scale);
+      x = position.x;
+      y = position.y;
+    }
+    if (this.constrainViewPosition && x === this.data.x && y === this.data.y) return;
     this.data.x = x;
     this.data.y = y;
 
