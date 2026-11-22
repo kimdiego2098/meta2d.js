@@ -4,6 +4,17 @@ import { Pen, PenCategory } from './models';
 /** 有序边界只比较目标两侧最近的坐标，多选数量不会放大每个候选图元的扫描成本。 */
 function nearestSnapOffset(coordinates: number[], target: number, translation: number): number {
   const position = target - translation;
+  const first = coordinates[0], last = coordinates[coordinates.length - 1];
+  // 常见的远距离候选及单选三点无需进入二分循环，等距仍优先较大坐标。
+  if (position <= first) return first + translation - target;
+  if (position >= last) return last + translation - target;
+  if (coordinates.length <= 3) {
+    const middle = coordinates[1];
+    const source = position < middle
+      ? position - first < middle - position ? first : middle
+      : position - middle < last - position ? middle : last;
+    return source + translation - target;
+  }
   let start = 0;
   let end = coordinates.length;
   while (start < end) {
@@ -88,7 +99,8 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
     }
 
     if (!guideX) {
-      for (const dx of [pen.x, pen.pivot?.x ?? pen.x + pen.width / 2, pen.ex]) {
+      for (let index = 0; index < 3; index++) {
+        const dx = index === 0 ? pen.x : index === 1 ? pen.pivot?.x ?? pen.x + pen.width / 2 : pen.ex;
         const offset = nearestSnapOffset(coordinatesX, dx, x);
         if (Math.abs(offset) <= minX) {
           minX = Math.abs(offset);
@@ -100,7 +112,8 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
     }
 
     if (!guideY) {
-      for (const dy of [pen.y, pen.pivot?.y ?? pen.y + pen.height / 2, pen.ey]) {
+      for (let index = 0; index < 3; index++) {
+        const dy = index === 0 ? pen.y : index === 1 ? pen.pivot?.y ?? pen.y + pen.height / 2 : pen.ey;
         const offset = nearestSnapOffset(coordinatesY, dy, y);
         if (Math.abs(offset) <= minY) {
           minY = Math.abs(offset);

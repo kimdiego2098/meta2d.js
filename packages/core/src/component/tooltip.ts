@@ -24,6 +24,12 @@ export class Tooltip {
   private readonly guide = document.createElement('div');
   private content?: TooltipContent;
   private readonly elements = new WeakMap<HTMLElement, string>();
+  /** 浏览器返回的计算样式实时反映级联变化，弱引用缓存不保留已移除的祖先。 */
+  private readonly clippingStyles = new WeakMap<HTMLElement, CSSStyleDeclaration>();
+  /** 约束尺寸相同时不重复写样式，避免指针移动触发无效布局工作。 */
+  private layoutWidth?: number;
+  private layoutHeight?: number;
+  private textWidth?: number;
   private scriptSources = new WeakMap<Pen, string>();
   private observer?: ResizeObserver;
   private sourceId?: string;
@@ -237,15 +243,22 @@ export class Tooltip {
     const bounds = { left: 0, top: 0, right: host.clientWidth, bottom: host.clientHeight };
     let element: HTMLElement | undefined = host;
     while (element) {
-      const style = getComputedStyle(element), rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        if (/^(auto|scroll|hidden|clip)$/.test(style.overflowX || style.overflow)) {
-          bounds.left = Math.max(bounds.left, (rect.left + element.clientLeft - origin.left) / scaleX);
-          bounds.right = Math.min(bounds.right, (rect.left + element.clientLeft + element.clientWidth - origin.left) / scaleX);
-        }
-        if (/^(auto|scroll|hidden|clip)$/.test(style.overflowY || style.overflow)) {
-          bounds.top = Math.max(bounds.top, (rect.top + element.clientTop - origin.top) / scaleY);
-          bounds.bottom = Math.min(bounds.bottom, (rect.top + element.clientTop + element.clientHeight - origin.top) / scaleY);
+      let style = this.clippingStyles.get(element);
+      if (!style) this.clippingStyles.set(element, style = getComputedStyle(element));
+      const clipX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX || style.overflow);
+      const clipY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY || style.overflow);
+      // 只有裁剪祖先需要实时矩形；位置、滚动与 CSS 变换每次都读取当前几何。
+      if (clipX || clipY) {
+        const rect = element === host ? origin : element.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          if (clipX) {
+            bounds.left = Math.max(bounds.left, (rect.left + element.clientLeft - origin.left) / scaleX);
+            bounds.right = Math.min(bounds.right, (rect.left + element.clientLeft + element.clientWidth - origin.left) / scaleX);
+          }
+          if (clipY) {
+            bounds.top = Math.max(bounds.top, (rect.top + element.clientTop - origin.top) / scaleY);
+            bounds.bottom = Math.min(bounds.bottom, (rect.top + element.clientTop + element.clientHeight - origin.top) / scaleY);
+          }
         }
       }
       const root = element.getRootNode();
@@ -266,16 +279,21 @@ export class Tooltip {
     const top = y + (line ? this.position?.y ?? pen.y : pen.y) * scale;
     const bounds = this.visibleBounds(), width = bounds.right - bounds.left, availableHeight = bounds.bottom - bounds.top;
     if (width <= 0 || availableHeight <= 0) { this.box.style.visibility = 'hidden'; this.guide.hidden = true; return; }
-    this.box.style.visibility = '';
-    this.box.style.maxWidth = `${width}px`;
-    this.box.style.maxHeight = `${availableHeight}px`;
-    this.text.style.maxWidth = `${Math.min(this.content?.maxWidth || 320, width)}px`;
-    this.text.style.maxHeight = `${Math.max(0, Math.min(400, availableHeight - 16))}px`;
-    this.text.style.minHeight = `${Math.max(0, Math.min(30, availableHeight - 16))}px`;
-    const height = this.box.offsetHeight;
+    if (this.box.style.visibility) this.box.style.visibility = '';
+    const textWidth = Math.min(this.content?.maxWidth || 320, width);
+    if (this.layoutWidth !== width || this.layoutHeight !== availableHeight || this.textWidth !== textWidth) {
+      this.layoutWidth = width;
+      this.layoutHeight = availableHeight;
+      this.textWidth = textWidth;
+      this.box.style.maxWidth = `${width}px`;
+      this.box.style.maxHeight = `${availableHeight}px`;
+      this.text.style.maxWidth = `${textWidth}px`;
+      this.text.style.maxHeight = `${Math.max(0, Math.min(400, availableHeight - 16))}px`;
+      this.text.style.minHeight = `${Math.max(0, Math.min(30, availableHeight - 16))}px`;
+    }
+    const height = this.box.offsetHeight, boxWidth = this.box.offsetWidth;
     /** 跟随指针的提示优先放右下，空间不足时向左或向上翻转，保留指针与读数的间距。 */
     if (pointer) {
-      const boxWidth = this.box.offsetWidth;
       const preferredLeft = left + 16 + boxWidth <= bounds.right ? left + 16 : left - boxWidth - 16;
       const preferredTop = top + 16 + height <= bounds.bottom ? top + 16 : top - height - 16;
       this.box.style.left = `${Math.max(bounds.left, Math.min(preferredLeft, bounds.right - boxWidth))}px`;
@@ -292,11 +310,11 @@ export class Tooltip {
     this.guide.hidden = true;
     const below = top - bounds.top < height;
     this.box.classList.toggle('below', below);
-    const boxLeft = Math.max(bounds.left, Math.min(left - this.box.offsetWidth / 2, bounds.right - this.box.offsetWidth));
+    const boxLeft = Math.max(bounds.left, Math.min(left - boxWidth / 2, bounds.right - boxWidth));
     this.box.style.left = `${boxLeft}px`;
     const preferredTop = below ? top + (line ? 0 : pen.height * scale) : top - height;
     this.box.style.top = `${Math.max(bounds.top, Math.min(preferredTop, bounds.bottom - height))}px`;
-    this.arrow.style.left = `${Math.max(10, Math.min(left - boxLeft, this.box.offsetWidth - 10))}px`;
+    this.arrow.style.left = `${Math.max(10, Math.min(left - boxLeft, boxWidth - 10))}px`;
   };
 
   hide() {

@@ -4,12 +4,15 @@ import { ChartPen, getColors, getFiniteNumericValue } from './common';
 interface HeatmapCache {
   width: number;
   height: number;
-  /** 数据、配色、量程与平滑模式共同确定像素；原位补丁也必须重新核对内容。 */
-  signature: number;
+  /** 保存规范化输入用于精确比较，原位修改与缺测变化都能使位图失效。 */
+  rows: number[][];
+  colors: string[];
+  min?: number;
+  max?: number;
+  smooth: boolean;
   canvas?: OffscreenCanvas;
   /** 无离屏能力时保存相同平滑像素，重绘只投影当前坐标。 */
   pixels?: ImageData;
-  rows?: number[][];
   columnCount?: number;
 }
 
@@ -25,8 +28,7 @@ export function heatmap(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const key = pen.id || NO_ID_KEY;
   let cache = heatmapCaches.get(key);
 
-  const signature = getSignature(pen);
-  if (cache && cache.width === width && cache.height === height && cache.signature === signature) {
+  if (cache && cache.width === width && cache.height === height && matchesCache(pen, cache)) {
     drawCache(ctx, pen, cache);
     return;
   }
@@ -37,7 +39,7 @@ export function heatmap(ctx: CanvasRenderingContext2D, pen: ChartPen) {
     heatmapCaches.delete(key);
     return;
   }
-  cache = createCache(rows, pen, width, height, columnCount, signature);
+  cache = createCache(rows, pen, width, height, columnCount);
   heatmapCaches.set(key, cache);
   drawCache(ctx, pen, cache);
 }
@@ -72,39 +74,26 @@ function normalizeRows(data: ChartPen['data']): number[][] {
   return getRows(data).map((row) => row.map((value) => getFiniteNumericValue(value) ?? Number.NaN));
 }
 
-/** 同步指纹复用八字节视图，完整双精度位模式避免大整数和微小小数被截断碰撞。 */
-const signatureNumber = new DataView(new ArrayBuffer(8));
-
-/** 对影响像素结果的全部输入做FNV-1a哈希，区分缺测、显式零与自动量程。 */
-function getSignature(pen: ChartPen): number {
-  let hash = 2166136261;
-  /** 有序混入完整输入，矩阵行界不能与相邻数据合并。 */
-  const mix = (value: number) => {
-    hash = Math.imul(hash ^ (value | 0), 16777619);
-  };
-  /** 非有限值统一为缺测，有限值按两个完整字保存当前数值身份。 */
-  const mixNumber = (value: number) => {
-    mix(Number.isFinite(value) ? 1 : 0);
-    if (!Number.isFinite(value)) return;
-    signatureNumber.setFloat64(0, value);
-    mix(signatureNumber.getUint32(0));
-    mix(signatureNumber.getUint32(4));
-  };
+/** 配置先判定，数据只做数值比较；无需每次重绘混入完整双精度字节。 */
+function matchesCache(pen: ChartPen, cache: HeatmapCache): boolean {
+  if (cache.min !== (Number.isFinite(pen.min) ? pen.min : undefined) ||
+    cache.max !== (Number.isFinite(pen.max) ? pen.max : undefined) || cache.smooth !== !!pen.smooth) return false;
+  const colors = getColors(pen);
+  if (colors.length !== cache.colors.length) return false;
+  for (let i = 0; i < colors.length; i++) if (colors[i] !== cache.colors[i]) return false;
   const rows = getRows(pen.data);
-  mix(rows.length);
-  for (const row of rows) {
-    mix(row.length);
-    for (const value of row) mixNumber(getFiniteNumericValue(value) ?? Number.NaN);
+  if (rows.length !== cache.rows.length) return false;
+  for (let row = 0; row < rows.length; row++) {
+    const values = rows[row], previous = cache.rows[row];
+    if (values.length !== previous.length) return false;
+    for (let column = 0; column < values.length; column++) {
+      const raw = values[column];
+      const value = typeof raw === 'number' ? raw : getFiniteNumericValue(raw);
+      // 所有缺测都透明；有效值直接比较，不依赖可能碰撞的有限位数指纹。
+      if (value !== previous[column] && (Number.isFinite(value) || Number.isFinite(previous[column]))) return false;
+    }
   }
-  for (const color of getColors(pen)) {
-    const text = String(color);
-    mix(text.length);
-    for (let i = 0; i < text.length; i++) mix(text.charCodeAt(i));
-  }
-  mixNumber(Number.isFinite(pen.min) ? (pen.min as number) : NaN);
-  mixNumber(Number.isFinite(pen.max) ? (pen.max as number) : NaN);
-  mix(pen.smooth ? 1 : 0);
-  return hash >>> 0;
+  return true;
 }
 
 /** 自动量程只统计有效单元，缺测不压低最小值。 */
@@ -122,9 +111,10 @@ function getRange(rows: number[][], pen: ChartPen): { min: number; max: number }
   return { min, max };
 }
 
-/** 位图与无离屏分支共用当前输入签名，不重复遍历矩阵生成指纹。 */
-function createCache(rows: number[][], pen: ChartPen, width: number, height: number, columnCount: number, signature: number): HeatmapCache {
-  const base = { width, height, signature };
+/** 输入快照与像素属于同一缓存；相同内容的新引用也能复用位图。 */
+function createCache(rows: number[][], pen: ChartPen, width: number, height: number, columnCount: number): HeatmapCache {
+  const base = { width, height, rows, colors: getColors(pen).slice(),
+    min: Number.isFinite(pen.min) ? pen.min : undefined, max: Number.isFinite(pen.max) ? pen.max : undefined, smooth: !!pen.smooth };
   if (typeof OffscreenCanvas !== 'undefined') {
     const canvas = new OffscreenCanvas(width, height);
     const canvasContext = canvas.getContext('2d');
