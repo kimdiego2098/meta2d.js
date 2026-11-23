@@ -386,7 +386,7 @@ export function pick(
   // 判断是否选中了连线锚点
   if (options.mode && activePen?.category === PenCategory.Line && canUsePenAnchors(activePen)) {
     pen = activePen;
-    const anchors = pen.anchors || [];
+    const anchors = pen.disableAnchor ? [] : pen.anchors || [];
 
     if (pen.rotate) {
       let pivot = pen.pivot;
@@ -505,7 +505,7 @@ export function pick(
       ) {
         if (canUsePenAnchors(item) && (options.anchorMode || item.category === PenCategory.Line)) {
           // 判断是否在锚点上
-          const anchors = item.anchors || [];
+          const anchors = item.disableAnchor ? [] : item.anchors || [];
           for (let pt of anchors) {
             if (nearAnchor(x, y, pt, anchorRadius)) {
               hoverAnchorId = pt.id;
@@ -610,7 +610,7 @@ export function pick(
       // 例外是 group：它不绘制，不能挡住下面子图元的锚点（连线要连到子图元上）
       if (options.anchorMode && (!sel || sel.type === 'group') && canUsePenAnchors(item)) {
         // 判断是否在锚点上
-        const anchors = item.anchors || [];
+        const anchors = item.disableAnchor ? [] : item.anchors || [];
         for (let pt of anchors) {
           if (nearAnchor(x, y, pt, anchorRadius)) {
             pen = item;
@@ -1042,7 +1042,8 @@ export function onActive(e: MessageEvent) {
     activeBoundary = boundary;
 
     const activeIds = [];
-    for (const pen of e.data.pens) {
+    // 包含全部后代，避免拖动多层组合时深层子图元被重画在旧位置。
+    for (const pen of activePens) {
       activeIds.push(pen.id);
     }
     self.postMessage({

@@ -4,6 +4,7 @@ export enum WorkerMessage {
   Option,
   RegisterPen,
   Data,
+  /** 仅同步视口及可见图元集合；允许复用像素或跳过绘制，强制全量重绘请调用 Meta2d.render()。 */
   UpdateView,
   DragOver,
   Patch,
@@ -69,4 +70,6 @@ export enum WorkerMessage {
   AddVectors,
   /** 受控宿主完成字体安装或卸载后，使当前线程的测量与字体描述缓存失效。 */
   FontChanged,
+  /** 主线程 → render：清屏并全量重绘当前视口，不经过视口快路径。 */
+  Render,
 }

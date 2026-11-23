@@ -111,6 +111,7 @@ import {
   makePensId,
   outermostPens,
   flipPen,
+  rotatePen,
   translatePen,
   translateRect,
   Padding,
@@ -126,6 +127,7 @@ import {
 } from './models';
 import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
 import { getLocalVars, getter, s8 } from './utils';
+import { resizeAnchor, updateConnectedLines, updateLineTextPosition } from './models/pen/service';
 
 import { penDefines } from './diagrams';
 import { defaultAnchorFn, elideDefaultAnchors } from './diagrams/base';
@@ -1128,11 +1130,7 @@ export class Meta2d extends HTMLElement {
 
       // 如果已经加载了数据，触发重新渲染以显示新注册的图元
       if (this.penMap.size > 0) {
-        const penIds = Array.from(this.penMap.keys());
-        this.renderWorker.postMessage({
-          action: WorkerMessage.UpdateView,
-          penIds,
-        });
+        this.render();
       }
     } catch (e) {
       console.error('Failed to register diagram library:', e);
@@ -2085,6 +2083,14 @@ export class Meta2d extends HTMLElement {
         },
       });
     }
+  }
+
+  /**
+   * 请求渲染线程清屏并全量重绘当前视口，始终跳过视口像素复用和零位移跳帧。
+   * 异步执行，返回时不代表绘制完成；使用已同步到渲染线程的数据，属性修改仍应通过 setValue 等接口提交。
+   */
+  render(): void {
+    this.renderWorker.postMessage({ action: WorkerMessage.Render });
   }
 
   setMode(mode: Mode) {
@@ -3214,6 +3220,78 @@ export class Meta2d extends HTMLElement {
       }
     }
 
+    // 先把组合矩形变化展开成子图元的值，再统一生成补丁，保证即时、队列和撤销路径一致。
+    // 按父到子的顺序传播；同一批显式指定的子图元属性优先，避免重复缩放或覆盖独立配置。
+    const rectKeys = ['x', 'y', 'width', 'height'] as const;
+    const groupRects = Array.from(oldPenMap.keys()).filter(
+      (pen) => pen.children?.length && [...rectKeys, 'rotate'].some((key) => oldPenMap.get(pen)[key] !== undefined),
+    );
+    for (const pen of getAllPens(this.penMap, outermostPens(this.penMap, groupRects))) {
+      const val = oldPenMap.get(pen);
+      const angle = val?.rotate !== undefined ? val.rotate - (pen.rotate || 0) : 0;
+      if (!pen.children?.length || !val || (!angle && !rectKeys.some((key) => val[key] !== undefined && val[key] !== pen[key]))) {
+        continue;
+      }
+      const newRect: Rect = {
+        x: val.x ?? pen.x,
+        y: val.y ?? pen.y,
+        width: val.width ?? pen.width,
+        height: val.height ?? pen.height,
+      };
+      for (const id of pen.children) {
+        const child = this.penMap.get(id);
+        if (!child) continue;
+        const start = { x: child.x, y: child.y };
+        const end = { x: child.x + child.width, y: child.y + child.height };
+        // 复用锚点的矩形映射；原组合宽或高为零时只平移该轴，避免产生无穷值。
+        resizeAnchor(start, pen, newRect);
+        resizeAnchor(end, pen, newRect);
+        const childValue: IValue = {
+          id: child.id,
+          x: start.x,
+          y: start.y,
+          width: end.x - start.x,
+          height: end.y - start.y,
+        };
+        if (angle) {
+          // 只旋转当前层的副本，下一层由外部循环继续传播，避免多层组合重复旋转。
+          const rotated = patchClone(child);
+          Object.assign(rotated, childValue);
+          rotated.rotate = child.rotate || 0;
+          rotated.pivot = child.pivot ? { ...child.pivot } : {
+            x: child.x + child.width / 2,
+            y: child.y + child.height / 2,
+          };
+          resizeAnchor(rotated.pivot, pen, newRect);
+          rotated.anchors?.forEach((anchor) => resizeAnchor(anchor, child, rotated));
+          const pivot = pen.pivot ? { ...pen.pivot } : {
+            x: pen.x + pen.width / 2,
+            y: pen.y + pen.height / 2,
+          };
+          resizeAnchor(pivot, pen, newRect);
+          rotatePen(this.penMap, rotated, angle, val.pivot || pivot);
+          if (rotated.category === PenCategory.Line) {
+            calcLineRect(rotated);
+            childValue.anchors = rotated.anchors;
+            childValue.width = rotated.width;
+            childValue.height = rotated.height;
+          } else {
+            childValue.rotate = rotated.rotate;
+          }
+          childValue.x = rotated.x;
+          childValue.y = rotated.y;
+          childValue.pivot = rotated.pivot;
+        }
+        oldPenMap.set(child, {
+          ...childValue,
+          ...oldPenMap.get(child),
+        });
+        if (!preventEventByPen.has(child)) {
+          preventEventByPen.set(child, preventEventByPen.get(pen) === true);
+        }
+      }
+    }
+
     // 按图层排序
     const oldPens = Array.from(oldPenMap.keys());
 
@@ -3224,6 +3302,7 @@ export class Meta2d extends HTMLElement {
     // activePens 的 id → 下标。原来是在下面的循环里对每个 pen 做一次
     // activePens 线性扫描，2000 个 val × 2000 个选中图元 = 4e6 次比较。
     const activeIndexById = new Map<string, number>();
+    const rectUpdatedNodes: Pen[] = [];
     if (this.activePens) {
       for (let i = 0; i < this.activePens.length; i++) {
         activeIndexById.set(this.activePens[i].id, i);
@@ -3269,6 +3348,9 @@ export class Meta2d extends HTMLElement {
         : geometry
           ? definedGeometry(pen, patchFlag)
           : ({ id: pen.id, type: pen.type, index: pen.index, patchFlag } as Pen);
+      const oldRect = { x: pen.x, y: pen.y, width: pen.width, height: pen.height };
+      // 宿主钩子可能重复携带最终角度，只有实际变化才需要重新路由关联线。
+      const rotationChanged = val.rotate !== undefined && val.rotate !== pen.rotate;
       pen.__val = val;
       let style: boolean;
       for (const k in val) {
@@ -3302,9 +3384,23 @@ export class Meta2d extends HTMLElement {
         pen.pathVals[k] = val[k];
       }
 
+      const rectChanged = geometry && rectKeys.some((key) => val[key] !== undefined && val[key] !== oldRect[key]);
+      if (rectChanged) {
+        const newRect = { x: pen.x, y: pen.y, width: pen.width, height: pen.height };
+        if (!Array.isArray(val.anchors)) {
+          pen.anchors?.forEach((anchor) => resizeAnchor(anchor, oldRect, newRect));
+        }
+        if (pen.pivot && val.pivot === undefined) {
+          resizeAnchor(pen.pivot, oldRect, newRect);
+        }
+      }
+      if ((rectChanged || rotationChanged) && pen.connectedLines?.length) {
+        rectUpdatedNodes.push(pen);
+      }
+
       if (
         pen.category === PenCategory.Line &&
-        (Array.isArray(val?.anchors) || lineBoundsChanged) &&
+        (rectChanged || Array.isArray(val?.anchors) || lineBoundsChanged) &&
         pen.anchors?.length >= 2
       ) {
         calcLineRect(pen);
@@ -3318,9 +3414,8 @@ export class Meta2d extends HTMLElement {
       oldPen.patchFlag = patchFlag;
       pen.patchFlag = patchFlag;
 
-      if (partial && geometry && ('x' in val || 'y' in val || 'width' in val || 'height' in val)) {
-        // 原来由 calc 算好、随回声写回主线程；队列批次的回声不带 update（见 patch 的 queued）⇒
-        // 主线程自己算，公式同 calc onPatch
+      if (geometry && ('x' in val || 'y' in val || 'width' in val || 'height' in val)) {
+        // 关联线的主线程路由立即消费节点边界，不能等 calc 回声后才更新端点。
         pen.ex = pen.x + pen.width;
         pen.ey = pen.y + pen.height;
       }
@@ -3380,6 +3475,56 @@ export class Meta2d extends HTMLElement {
       } else {
         beforePens.push(oldPen);
         updatePens.push(structuredClone(pen));
+      }
+    }
+
+    if (rectUpdatedNodes.length) {
+      const lineIds = new Set(rectUpdatedNodes.flatMap((pen) => pen.connectedLines!.map((item) => item.penId)));
+      const lines = Array.from(lineIds)
+        .map((id) => this.penMap.get(id))
+        .filter((line): line is Pen => !!line && line.category === PenCategory.Line);
+      if (lines.length) {
+        const nodeMap = new Map<string, Pen>();
+        for (const line of lines) {
+          for (const anchor of line.anchors || []) {
+            const node = anchor.connectedPen ? this.penMap.get(anchor.connectedPen) : undefined;
+            if (node) nodeMap.set(node.id, node);
+          }
+        }
+        // 关联线和子文字共用一次快照及补丁索引，批量更新不逐条扫描已生成的补丁。
+        const connectedPens = new Map(lines.map((line) => [line.id, line]));
+        for (const line of lines) {
+          for (const id of line.children || []) {
+            const text = this.penMap.get(id);
+            if (text?.parentId === line.id) connectedPens.set(id, text);
+          }
+        }
+        const beforeLineMap = new Map(Array.from(connectedPens.values(), (pen) => [pen.id,
+          patchClone(pen, { container: pen.container, textBox: pen.textBox, patchFlag: PatchFlag.Rect })]));
+        const beforeIds = new Set([...beforePens, ...(partial?.beforeUpdate || [])].map((pen) => pen.id));
+        const updatesById = new Map(updatePens.map((pen) => [pen.id, pen]));
+        const partialById = new Map(partial?.update.map((pen) => [pen.id, pen]));
+        updateConnectedLines(lines, Array.from(nodeMap.values()));
+        for (const line of lines) {
+          for (const id of line.children || []) {
+            const text = connectedPens.get(id);
+            if (text?.parentId === line.id) updateLineTextPosition(line, text);
+          }
+        }
+        for (const pen of connectedPens.values()) {
+          if (!beforeIds.has(pen.id)) {
+            beforePens.push(beforeLineMap.get(pen.id)!);
+          }
+          const existing = updatesById.get(pen.id) || partialById.get(pen.id);
+          const updated = patchClone(pen, { container: pen.container, textBox: pen.textBox,
+            patchFlag: (existing?.patchFlag || 0) | PatchFlag.Rect });
+          if (existing) {
+            // 只覆盖路由派生的几何，同批文字、颜色和层级仍属于原有更新。
+            Object.assign(existing, updated);
+          } else {
+            updatePens.push(updated);
+          }
+        }
       }
     }
   }
