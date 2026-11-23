@@ -164,7 +164,7 @@ let inputtingPen: string;
 let drawingLine: string;
 
 export const edgeFns: {
-  [key: string]: (pen: Pen, x: number, y: number) => any;
+  [key: string]: (pen: Pen, x: number, y: number, radius: number) => Point | undefined;
 } = {};
 
 const linePoints = new Map<string, Point[]>();
@@ -368,9 +368,15 @@ export function pick(
 
   const _x = x;
   const _y = y;
-  // 锚点 / 控制点 / 缩放点的命中半径（世界坐标）。它们在 hover 层按固定屏幕尺寸画（半径 / scale），
-  // 拾取却用固定 5 个世界单位 ⇒ 缩小到 0.3 时只剩 1.5 个屏幕像素。改成按屏幕像素换算，放大时不小于原来的 5。
+  // 控制柄保留操作余量；连接点按固定屏幕半径命中，普通悬停收窄，画线时保留吸附余量。
   const hr = handleRadius(HANDLE_PICK_PX);
+  const scale = view.scale || 1;
+  const connecting = !!(options.anchorMode & AnchorMode.Drawline);
+  const anchorRadius = (connecting ? HANDLE_PICK_PX : ANCHOR_PICK_PX) / scale;
+  const edgeRadius = (connecting ? HANDLE_PICK_PX : EDGE_PICK_PX) / scale;
+  const lineAnchorRadius = HANDLE_PICK_PX / scale;
+  // 外框余量每次拾取只算一次，避免鼠标移动时在候选图元循环内重复比较容差。
+  const nodeMargin = Math.max(5, anchorRadius, edgeRadius);
 
   let pen: Pen;
   let linePoint: Point;
@@ -425,7 +431,7 @@ export function pick(
         return { pen, anchor: pt, cp: 2 };
       }
 
-      if (Math.abs(x - pt.x) < hr && Math.abs(y - pt.y) < hr) {
+      if (nearAnchor(x, y, pt, lineAnchorRadius)) {
         hoverAnchorId = pt.id;
         return { pen, anchor: pt };
       }
@@ -486,7 +492,9 @@ export function pick(
 
       const halfWidth = (item.lineWidth || 0) / 2;
       // 连线的容差随缩放变（见 lineTolerance），外框预筛必须至少放得这么宽，否则 pointOnLine 根本轮不到
-      const margin = item.category === PenCategory.Line ? Math.max(halfWidth + 5, lineTolerance(item)) : halfWidth + 5;
+      const margin = item.category === PenCategory.Line
+        ? Math.max(halfWidth + 5, lineTolerance(item))
+        : halfWidth + nodeMargin;
 
       if (
         item.visible !== false &&
@@ -499,7 +507,7 @@ export function pick(
           // 判断是否在锚点上
           const anchors = item.anchors || [];
           for (let pt of anchors) {
-            if (Math.abs(x - pt.x) < hr && Math.abs(y - pt.y) < hr) {
+            if (nearAnchor(x, y, pt, anchorRadius)) {
               hoverAnchorId = pt.id;
               return { pen: item, anchor: pt };
             }
@@ -518,7 +526,7 @@ export function pick(
           }
         } else if (options.anchorMode && canUsePenAnchors(item) && edgeFns[item.type]) {
           // 判断是否在边上
-          const anchor = edgeFns[item.type](item, x, y);
+          const anchor = edgeFns[item.type](item, x, y, edgeRadius);
           if (anchor) {
             return { pen: item, anchor };
           }
@@ -546,9 +554,8 @@ export function pick(
   let outsideTop: Pen; // 只落在外接框里、形状外
   let groupTop: Pen; // group 不绘制，最后才轮到
 
-  // 连线登记时离中心线留了 lineWidth / 2 + 10（add 里 expandRect 5 + cellBox 5），缩放小于 0.5 时
-  // lineTolerance 会超出这段余量 ⇒ 鼠标所在格子里可能没有那条线，要把容差范围内的格子一起查。
-  const reach = Math.max(0, LINE_PICK_PX / (view.scale || 1) - 10);
+  // 线条登记已外扩10个世界单位，节点登记外扩5个；屏幕容差超出登记盒时只补查附近格子。
+  const reach = Math.max(0, LINE_PICK_PX / scale - 10, nodeMargin - 5);
   pens = pickCandidates(x, y, reach);
 
   let item: Pen;
@@ -586,7 +593,9 @@ export function pick(
     }
 
     const halfWidth = (item.lineWidth || 0) / 2;
-    const margin = item.category === PenCategory.Line ? Math.max(halfWidth + 5, lineTolerance(item)) : halfWidth + 5;
+    const margin = item.category === PenCategory.Line
+      ? Math.max(halfWidth + 5, lineTolerance(item))
+      : halfWidth + nodeMargin;
     if (
       item.visible !== false &&
       x >= item.x - margin &&
@@ -603,7 +612,7 @@ export function pick(
         // 判断是否在锚点上
         const anchors = item.anchors || [];
         for (let pt of anchors) {
-          if (Math.abs(x - pt.x) < hr && Math.abs(y - pt.y) < hr) {
+          if (nearAnchor(x, y, pt, anchorRadius)) {
             pen = item;
             anchor = pt;
             hoverAnchorId = pt.id;
@@ -614,7 +623,7 @@ export function pick(
 
         if (!found && edgeFns[item.type]) {
           // 判断是否在边上
-          const pt = edgeFns[item.type](item, x, y);
+          const pt = edgeFns[item.type](item, x, y, edgeRadius);
           if (pt) {
             pen = item;
             anchor = pt;
@@ -827,8 +836,8 @@ export function resolveConnectedLineAnchor(
   }
   if (target.flipX) x = target.x + target.ex - x;
   if (target.flipY) y = target.y + target.ey - y;
-  const radius = handleRadius(HANDLE_PICK_PX);
-  if (Math.abs(x - targetAnchor.x) >= radius || Math.abs(y - targetAnchor.y) >= radius) {
+  const radius = handleRadius(options.anchorMode & AnchorMode.Drawline ? HANDLE_PICK_PX : ANCHOR_PICK_PX, 0);
+  if (!nearAnchor(x, y, targetAnchor, radius)) {
     return result;
   }
   hoverAnchorId = targetAnchor.id;
@@ -1624,7 +1633,11 @@ export function getPensInBoundary(boundary: Rect): any[] {
 
 /** 连线拾取：离线条**可见边缘**这么多屏幕像素以内都算命中 */
 const LINE_PICK_PX = 5;
-/** 锚点、贝塞尔控制点、缩放点的命中半径（屏幕像素）；画出来的是半径 3~4 像素的点 */
+/** 普通连接点的悬停半径（屏幕像素），与默认锚点的可见尺寸一致。 */
+const ANCHOR_PICK_PX = 4;
+/** 动态边缘连接点只占窄边带，给图元主体留出选择和拖动区域。 */
+const EDGE_PICK_PX = 2;
+/** 画线吸附、贝塞尔控制点和缩放点的操作半径（屏幕像素）。 */
 const HANDLE_PICK_PX = 6;
 /** 旋转控制点的命中半径（屏幕像素） */
 const ROTATE_PICK_PX = 8;
@@ -1635,6 +1648,13 @@ const ROTATE_PICK_PX = 8;
  */
 function handleRadius(px: number, min = 5) {
   return Math.max(min, px / (view.scale || 1));
+}
+
+/** 使用圆形命中区，避免方形角落在离锚点较远时仍触发连线。 */
+function nearAnchor(x: number, y: number, anchor: Point, radius: number) {
+  const dx = x - anchor.x;
+  const dy = y - anchor.y;
+  return dx * dx + dy * dy < radius * radius;
 }
 
 /**

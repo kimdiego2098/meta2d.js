@@ -27,8 +27,8 @@ export function rectangle(ctx: CanvasRenderingContext2D, pen: Pen) {
 
 export const square = rectangle;
 
-// 判断点是否在边上
-export function rectangleEdge(pen: Pen, px: number, py: number) {
+/** 将边带内的鼠标投影到矩形轮廓，容差由拾取方按屏幕像素换算为世界距离。 */
+export function rectangleEdge(pen: Pen, px: number, py: number, radius = 5) {
   let wr = pen.borderRadius || 0,
     hr = wr;
   const { x, y, width, height, ex, ey } = pen;
@@ -45,45 +45,46 @@ export function rectangleEdge(pen: Pen, px: number, py: number) {
   const topY = y + r,
     bottomY = ey - r;
   // 1. 上边
-  if (px >= leftX && px <= rightX && py >= y - 5 && py <= y + 5) {
+  if (px >= leftX && px <= rightX && py >= y - radius && py <= y + radius) {
     return { x: px, y };
   }
   // 2. 下边
-  if (py >= ey - 5 && py <= ey + 5 && px >= leftX && px <= rightX) {
+  if (py >= ey - radius && py <= ey + radius && px >= leftX && px <= rightX) {
     return { x: px, y: ey };
   }
   // 3. 左边
-  if (px >= x - 5 && px <= x + 5 && py >= topY && py <= bottomY) {
+  if (px >= x - radius && px <= x + radius && py >= topY && py <= bottomY) {
     return { x, y: py };
   }
   // 4. 右边
-  if (px >= ex - 5 && px <= ex + 5 && py >= topY && py <= bottomY) {
+  if (px >= ex - radius && px <= ex + radius && py >= topY && py <= bottomY) {
     return { x: ex, y: py };
   }
 
   // 左上角
   if (px <= leftX && py <= topY) {
-    const pt = onCorner(px, py, x + r, y + r, r, Math.PI, 1.5 * Math.PI);
+    const pt = onCorner(px, py, x + r, y + r, r, Math.PI, 1.5 * Math.PI, radius);
     if (pt) return pt;
   }
   // 右上角
   if (px >= rightX && py <= topY) {
-    const pt = onCorner(px, py, ex - r, y + r, r, 1.5 * Math.PI, 2 * Math.PI);
+    const pt = onCorner(px, py, ex - r, y + r, r, 1.5 * Math.PI, 2 * Math.PI, radius);
     if (pt) return pt;
   }
   // 左下角
   if (px <= leftX && py >= bottomY) {
-    const pt = onCorner(px, py, x + r, ey - r, r, 0.5 * Math.PI, Math.PI);
+    const pt = onCorner(px, py, x + r, ey - r, r, 0.5 * Math.PI, Math.PI, radius);
     if (pt) return pt;
   }
   // 右下角
   if (px >= rightX && py >= bottomY) {
-    const pt = onCorner(px, py, ex - r, ey - r, r, 0, 0.5 * Math.PI);
+    const pt = onCorner(px, py, ex - r, ey - r, r, 0, 0.5 * Math.PI, radius);
     if (pt) return pt;
   }
 }
 
-function onCorner(px: number, py: number, cx: number, cy: number, r: number, startAngle: number, endAngle: number) {
+/** 圆角沿用直边的世界距离容差，仅在对应圆弧内返回投影点。 */
+function onCorner(px: number, py: number, cx: number, cy: number, r: number, startAngle: number, endAngle: number, radius: number) {
   // 距圆心距离
   const dx = px - cx,
     dy = py - cy;
@@ -98,7 +99,7 @@ function onCorner(px: number, py: number, cx: number, cy: number, r: number, sta
   const inAngle =
     (startAngle < endAngle && angle >= startAngle && angle <= endAngle) ||
     (startAngle > endAngle && (angle >= startAngle || angle <= endAngle));
-  if (dToCircle <= 5 && inAngle) {
+  if (dToCircle <= radius && inAngle) {
     // 投影到圆弧上中点
     // const projAngle = Math.max(startAngle, Math.min(angle, endAngle));
     const px = cx + r * Math.cos(angle);

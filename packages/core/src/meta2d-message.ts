@@ -566,6 +566,11 @@ function onPick(this: Meta2d, e: MessageEvent) {
   this.hoverBoundary = e.data.boundary ?? (sameHover ? this.hoverBoundary : undefined);
   this.hoverCp = undefined;
 
+  // 主体命中必须恢复基础光标，包括同一连线离开端点和移入不可交互图元的情况。
+  if (this.options.anchorMode < AnchorMode.Drawline) {
+    this.topElement.style.cursor = this.hover && (this.options.mode === Mode.Edit || this.hover.interactive) ? 'pointer' : 'default';
+  }
+
   if (lastHover && (!this.hover || this.hover.id !== lastHover.id)) {
     const pen = this.penMap.get(lastHover.id);
     mouseLeaveFns[pen.type] && mouseLeaveFns[pen.type].call(this, pen);
@@ -586,10 +591,6 @@ function onPick(this: Meta2d, e: MessageEvent) {
         boundary: e.data.boundary,
         penIds: e.data.penIds,
       });
-
-      if (this.options.anchorMode < AnchorMode.Drawline) {
-        this.topElement.style.cursor = 'pointer';
-      }
     } else if (lastHover?.interactive) {
       // 从可交互图元移到普通图元时，render Worker 仍保留旧 hoverId，必须显式清除。
       this.renderWorker.postMessage({ action: WorkerMessage.Hover });
@@ -603,11 +604,6 @@ function onPick(this: Meta2d, e: MessageEvent) {
     }
   } else {
     this.renderWorker.postMessage({ action: WorkerMessage.Hover });
-
-    if (this.options.anchorMode < AnchorMode.Drawline) {
-      this.topElement.style.cursor = 'default';
-    }
-
     this.hoverType = HoverType.None;
   }
 
@@ -1198,8 +1194,11 @@ function resolveReconnectTarget(this: Meta2d, line: Pen, dragAnchorType: DragAnc
   }
   if (target.flipX) x = target.x + target.ex - x;
   if (target.flipY) y = target.y + target.ey - y;
-  const radius = Math.max(5, 6 / (this.data.scale || 1));
-  if (Math.abs(x - targetAnchor.x) < radius && Math.abs(y - targetAnchor.y) < radius) {
+  // 提交复核与画线拾取统一使用六个屏幕像素的圆形范围。
+  const radius = 6 / (this.data.scale || 1);
+  const dx = x - targetAnchor.x;
+  const dy = y - targetAnchor.y;
+  if (dx * dx + dy * dy < radius * radius) {
     this.drawingLineTo = { penId: target.id, anchorId: targetAnchor.id };
   }
 }

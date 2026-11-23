@@ -1166,7 +1166,9 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
       this.interactionStateMachine.transition(InteractionMode.CanvasSelectPens);
     }
   } else {
-    requestPick.call(this, this.mousePos.x, this.mousePos.y);
+    // 悬停按原始屏幕位置反算世界坐标，避免世界坐标取整在放大时扩大或吞掉锚点命中区。
+    const scale = this.data.scale || 1;
+    requestPick.call(this, (e.offsetX - this.data.x) / scale, (e.offsetY - this.data.y) / scale);
 
     if (this.editingAnchor) {
       const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
