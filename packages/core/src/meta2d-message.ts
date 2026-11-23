@@ -182,12 +182,12 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   postView.call(this, {
     action: WorkerMessage.UpdateView,
     // vectors 只在 open / addVectors 时同步；随视口消息发送会让 render 的 viewSig 每次平移都序列化全部块定义
+    // 视口必须与 calc 计算 penIds 时一致，避免混用新视口后被 panBlit 误判为无需重绘。
     data: { ...this.data, ...e.data.viewport, pens: [], vectors: undefined },
     penIds: e.data.penIds,
     width: e.data.width,
     height: e.data.height,
     // calc 发出这一条的时刻（由 calc 盖章）—— 和下面 `postedAt` 一起量 calc→主线程那一截。
-    // 图元集合与 calc 实际查询的视口成对转发，背压等待期间不读取后续作者视口。
     calcSentAt: e.data.sentAt,
     // 内容变了、render 必须整屏重画（见 calc onDataChunk）
     repaint: e.data.repaint,
