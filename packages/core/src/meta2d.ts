@@ -3500,7 +3500,8 @@ export class Meta2d extends HTMLElement {
           }
         }
         const beforeLineMap = new Map(Array.from(connectedPens.values(), (pen) => [pen.id,
-          patchClone(pen, { container: pen.container, textBox: pen.textBox, patchFlag: PatchFlag.Rect })]));
+          // 文字移动会原地更新缓存边界，旧区域必须独立保存供擦除与撤销使用。
+          patchClone(pen, { container: pen.container, textBox: pen.textBox && { ...pen.textBox }, patchFlag: PatchFlag.Rect })]));
         const beforeIds = new Set([...beforePens, ...(partial?.beforeUpdate || [])].map((pen) => pen.id));
         const updatesById = new Map(updatePens.map((pen) => [pen.id, pen]));
         const partialById = new Map(partial?.update.map((pen) => [pen.id, pen]));
