@@ -62,6 +62,7 @@ import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { invalidateFontCache } from '../../utils/font';
 import { fetchImage } from '../utility/image';
 import { probe } from '../../perf/probe';
+import { AnimationTextLayoutKeys } from '../../const/group';
 
 let options: Options = {};
 
@@ -1859,8 +1860,7 @@ function followHover(d: any, newPens: Pen[]) {
 
 /** 排版字段逐项命中才重建文字缓存，颜色等高频显示补丁保留已测量结果。 */
 const textLayoutPatchKeys = new Set([
-  'text', 'fontSize', 'fontFamily', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
-  'textAlign', 'textVertical', 'textLeft', 'textTop', 'textWidth', 'textHeight', 'textWrap',
+  ...AnimationTextLayoutKeys,
   'ellipsis', 'keepDecimal', 'textUnit', 'rotate', 'textRotate', 'flipX', 'flipY', 'textFlip',
   'paddingLeft', 'paddingRight', 'paddingTop', 'paddingBottom', 'anchors',
 ]);
