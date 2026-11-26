@@ -440,8 +440,8 @@ export class Meta2d extends HTMLElement {
    * 期间到来的 setValue 继续留在 patchQueue 里，下一批按 id 合并后只发最新值 ⇒ 丢的是中间值，不是画面。
    */
   queueInFlight = new Set<number>();
-  /** 上一批发出的时刻。回执丢失（worker 报错等）时的兜底：超过 QueueAckTimeout 就不再等 */
-  private queueSentAt = 0;
+  /** 上一批发出的单调时刻；未发过批次时不等待间隔，回执丢失最多等待 QueueAckTimeout。 */
+  private queueSentAt = Number.NEGATIVE_INFINITY;
   /** 已安排了下一次发送（微任务或定时器），见 scheduleQueue */
   private queueScheduled = false;
   /** disconnectedCallback 之后不再发（已排上的微任务照样会跑）；init 时复位 */
@@ -2390,13 +2390,21 @@ export class Meta2d extends HTMLElement {
         });
       }
 
-      // 延时一下，等textBoxs计算完成。主要防止有文字溢出的情况
+      // 等待文字计算期间，显式改选、清空或切换画布都应撤销本次自动选择。
+      const pendingSelection = this.activePens;
+      const connectionId = this.connectionId;
+      let insertedSelection: Pen[];
       setTimeout(() => {
+        if (!this.isConnected || this.connectionId !== connectionId || this.data !== document ||
+            this.activePens !== pendingSelection || !pens.every((pen) => this.penMap.has(pen.id))) return;
         this.active(pens);
+        insertedSelection = this.activePens;
       }, 5);
 
       setTimeout(() => {
-        // 重新局部重绘包围盒，主要是文字溢出时
+        // 补算文字溢出边界只属于本次自动选区，不能重绘后来选择的其他图元。
+        if (!insertedSelection || !this.isConnected || this.connectionId !== connectionId || this.data !== document ||
+            this.activePens !== insertedSelection || !pens.every((pen) => this.penMap.has(pen.id))) return;
         this.active();
       }, 50);
 
@@ -2914,7 +2922,7 @@ export class Meta2d extends HTMLElement {
       this.queuedUpdates.set(seq, update);
       this.queuedUpdates.delete(seq - 256);
       this.queueInFlight.add(seq);
-      this.queueSentAt = Date.now();
+      this.queueSentAt = performance.now();
     }
     this.calcWorker.postMessage({
       action: WorkerMessage.Patch,
@@ -3027,7 +3035,7 @@ export class Meta2d extends HTMLElement {
     if (this.queueScheduled || !this.patchQueue.length || this.queueStopped) {
       return;
     }
-    const now = Date.now();
+    const now = performance.now();
     let wait: number;
     if (this.queueInFlight.size) {
       // 回执到了会再调这里；只留一个兜底：回执丢了（worker 报错等）就到点不再等
@@ -3051,7 +3059,7 @@ export class Meta2d extends HTMLElement {
     }
     if (this.queueInFlight.size) {
       // 上一批还没画完 ⇒ 这一批的值留在队列里，回执到了（或兜底超时）再按 id 合并发出
-      if (Date.now() - this.queueSentAt < QueueAckTimeout) {
+      if (performance.now() - this.queueSentAt < QueueAckTimeout) {
         probe.count('queue:held');
         this.scheduleQueue();
         return;
