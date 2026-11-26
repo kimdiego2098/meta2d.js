@@ -1,6 +1,14 @@
 /** 可跨线程复制的短文本词典，不包含应用翻译函数或响应式对象。 */
 export type Meta2dTranslations = Record<string, string>;
 
+/** 单次显示任务独占语言编号和词典，不依赖异步等待后的全局选择。 */
+export interface Meta2dLocaleSnapshot {
+  /** 采用引擎语言编号，中文原文模式为 zh-CN。 */
+  locale: string;
+  /** 已复制的短词典随任务保存，绘制期间不重新读取全局登记。 */
+  translations: Meta2dTranslations;
+}
+
 /** 订阅者收到当前语言及独立快照，负责刷新自己拥有的显示资源。 */
 type LocaleListener = (locale: string, translations: Meta2dTranslations) => void;
 
@@ -84,12 +92,26 @@ const locales = new Map<string, Meta2dTranslations>([
 let currentLocale = 'zh-CN';
 /** 存活画布各自登记一次，销毁时通过返回的释放函数退订。 */
 const listeners = new Set<LocaleListener>();
+/** 仅在同步绘制期间借用导出快照，嵌套调用退出后恢复上一层作用域。 */
+let drawingLocale: Meta2dLocaleSnapshot | undefined;
 
 /** 仅翻译词典自身登记的文本，未知文本及合法空译文均保持原语义。 */
 export function t(zhText: string): string {
-  if (currentLocale === 'zh-CN') return zhText;
-  const translations = locales.get(currentLocale);
+  const locale = drawingLocale?.locale ?? currentLocale;
+  if (locale === 'zh-CN') return zhText;
+  const translations = drawingLocale?.translations ?? locales.get(locale);
   return translations && Object.hasOwn(translations, zhText) ? translations[zhText] : zhText;
+}
+
+/** 同步绘制独占快照且不广播语言变化；回调不得返回跨作用域执行的异步绘制。 */
+export function withLocaleSnapshot<T>(snapshot: Meta2dLocaleSnapshot, draw: () => T): T {
+  const previous = drawingLocale;
+  drawingLocale = snapshot;
+  try {
+    return draw();
+  } finally {
+    drawingLocale = previous;
+  }
 }
 
 /** 相同语言不重复通知，避免多画布同步时重复清空布局与全量重绘。 */
@@ -118,7 +140,7 @@ export function onLocaleChange(listener: LocaleListener): () => void {
 }
 
 /** 输出独占词典快照，接收线程修改副本不能污染主线程语言状态。 */
-export function getLocaleSnapshot(): { locale: string; translations: Meta2dTranslations } {
+export function getLocaleSnapshot(): Meta2dLocaleSnapshot {
   return { locale: currentLocale, translations: { ...locales.get(currentLocale) } };
 }
 

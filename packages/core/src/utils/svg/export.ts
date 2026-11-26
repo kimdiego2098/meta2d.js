@@ -36,6 +36,7 @@ import { pSBC } from '../color';
 import { getProgressRatio } from '../progress';
 import { getSvgDraw } from './registry';
 import { drawVector } from '../../diagrams/base/vector';
+import { getLocaleSnapshot, withLocaleSnapshot, type Meta2dLocaleSnapshot } from '../../locale';
 
 type SvgContext = CanvasRenderingContext2D & {
   getSerializedSvg: () => string;
@@ -584,7 +585,12 @@ function downloadSvg(meta2d: Meta2d, content: string) {
   setTimeout(() => URL.revokeObjectURL(url), 200);
 }
 
-export async function exportToSvg(meta2d: Meta2d, defs?: string[]): Promise<void> {
+/** 语言在资源准备前取样，完成后的同步绘制不受在线切换或其他导出影响。 */
+export async function exportToSvg(
+  meta2d: Meta2d,
+  defs?: string[],
+  locale: Meta2dLocaleSnapshot = getLocaleSnapshot(),
+): Promise<void> {
   const Canvas2Svg = getCanvas2Svg();
   if (!Canvas2Svg) {
     const message = '请先加载乐吾乐官网下的canvas2svg.js';
@@ -601,12 +607,15 @@ export async function exportToSvg(meta2d: Meta2d, defs?: string[]): Promise<void
   }
 
   const assets = await loadAssets(meta2d, pens);
-  const ctx = new Canvas2Svg(rect.width, rect.height);
-  ctx.textBaseline = 'middle';
-  ctx.strokeStyle = meta2d.data.color || meta2d.options.color;
-  // canvas2svg 的 setTransform 为空实现，必须通过 translate 对齐联合包围盒原点。
-  ctx.translate(-rect.x, -rect.y);
-  renderBackground(ctx, meta2d, rect, assets);
-  pens.forEach((pen) => renderPen(ctx, meta2d, pen, assets));
-  downloadSvg(meta2d, serializeSvg(ctx, rect, defs));
+  const content = withLocaleSnapshot(locale, () => {
+    const ctx = new Canvas2Svg(rect.width, rect.height);
+    ctx.textBaseline = 'middle';
+    ctx.strokeStyle = meta2d.data.color || meta2d.options.color;
+    // canvas2svg 的 setTransform 为空实现，必须通过 translate 对齐联合包围盒原点。
+    ctx.translate(-rect.x, -rect.y);
+    renderBackground(ctx, meta2d, rect, assets);
+    pens.forEach((pen) => renderPen(ctx, meta2d, pen, assets));
+    return serializeSvg(ctx, rect, defs);
+  });
+  downloadSvg(meta2d, content);
 }
