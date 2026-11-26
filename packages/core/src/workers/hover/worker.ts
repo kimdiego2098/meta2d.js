@@ -1,4 +1,5 @@
 import { CollaboratePointer, Mode, Options, WorkerMessage } from '../../types';
+import { addLocale, setLocale } from '../../locale';
 import { penDefines } from '../../diagrams';
 import { resetVectors, setVectors } from '../../models/vector/store';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
@@ -118,6 +119,7 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Init]: onInit,
   [WorkerMessage.Resize]: onResize,
   [WorkerMessage.Option]: onOption,
+  [WorkerMessage.Locale]: onLocale,
   [WorkerMessage.RegisterPen]: onRegisterPen,
   [WorkerMessage.Data]: onData,
   [WorkerMessage.AddPath]: onAddPath,
@@ -225,6 +227,13 @@ function onOption(e: MessageEvent) {
   probe.hookPostMessage();
   Object.assign(data, e.data.data);
   render();
+}
+
+/** 交互层重新测量当前选中与拖拽文字，避免继续显示旧语言缓存。 */
+function onLocale(e: MessageEvent) {
+  setLocale(e.data.locale);
+  addLocale(e.data.locale, e.data.translations || {});
+  redrawHoverTextAfterFontsReady();
 }
 
 async function onRegisterPen(e: MessageEvent) {

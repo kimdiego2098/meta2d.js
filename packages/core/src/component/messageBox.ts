@@ -1,5 +1,6 @@
 import { s8 } from '../utils';
 import { Meta2d } from '../meta2d';
+import { t } from '../locale';
 
 let hasStyle = false;
 const status = {
@@ -47,6 +48,7 @@ export class MessageBox {
   text: HTMLElement;
   closeBtn?: HTMLElement;
   duration: number; //定时销毁时间
+  /** 保留消息原文，当前语言仅影响浮层显示。 */
   content?: string;
   theme: Theme; //主题
   placement: string; //位置
@@ -64,7 +66,8 @@ export class MessageBox {
     this.icon.className = 'icon';
     this.text.className = 'text';
     this.icon.innerHTML = status[options.theme || 'info'].icon;
-    this.text.innerHTML = options.content || '';
+    this.content = options.content || '';
+    this.text.innerHTML = t(this.content);
 
     this.box.appendChild(this.icon);
     this.box.appendChild(this.text);
@@ -145,6 +148,11 @@ export class MessageBox {
     (this.icon.children[0] as HTMLElement).style.fill = status[this.theme].color;
   }
 
+  /** 语言切换不重建浮层，也不重置原来的自动关闭时间。 */
+  refreshLocale() {
+    this.text.innerHTML = t(this.content || '');
+  }
+
   setPosition(placement: string, index: number = 0) {
     switch (placement) {
       case 'top':
@@ -191,4 +199,11 @@ export function closeAll() {
   for (let key in messageList) {
     messageList[key]?.close();
   }
+}
+
+/** 按所属画布刷新仍存活的消息，避免同一全局通知重复更新其他画布。 */
+export function refreshMessageBoxes(meta2d?: Meta2d) {
+  Object.values(messageList).forEach((message) => {
+    if (message && (!meta2d || message.meta2d === meta2d)) message.refreshLocale();
+  });
 }

@@ -75,6 +75,11 @@ export const changeThemeFns: {
   [key: string]: (meta2d: any, pen: Pen, params: any) => void;
 } = {};
 
+/** 主线程图元语言钩子沿用宿主、图元的参数顺序，不进入可克隆文档。 */
+export const localeChangeFns: {
+  [key: string]: (meta2d: any, pen: Pen) => void;
+} = {};
+
 // 图元销毁
 export const destroyFns: {
   [key: string]: (meta2d: any, pen: Pen) => void;

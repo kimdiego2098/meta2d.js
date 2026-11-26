@@ -72,4 +72,6 @@ export enum WorkerMessage {
   FontChanged,
   /** 主线程 → render：清屏并全量重绘当前视口，不经过视口快路径。 */
   Render,
+  /** 主线程向绘制与交互线程同步语言及短文本词典快照。 */
+  Locale,
 }

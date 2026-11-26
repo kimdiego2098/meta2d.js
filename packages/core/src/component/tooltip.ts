@@ -3,6 +3,7 @@ import type { Pen } from '../models/pen/pen';
 import type { Point } from '../models/point/point';
 import { PenCategory } from '../models/pen/const';
 import { AnchorMode, InteractionMode } from '../types';
+import { t } from '../locale';
 
 /** 宿主构造安全的显示节点；指针定位和辅助线只属于当前提示，不进入作者数据。 */
 export interface TooltipContent {
@@ -218,8 +219,10 @@ export class Tooltip {
       const content = owner.tooltipFn ? owner.tooltipFn(owner) : owner.tooltip;
       if (content == null || content === '') return;
       const markdown = Reflect.get(globalThis, 'marked') as ((source: string) => unknown) | { parse?: (source: string) => unknown } | undefined;
-      const html = typeof markdown === 'function' ? markdown(String(content)) :
-        markdown?.parse ? markdown.parse(String(content)) : String(content);
+      // 先翻译正文，再交给同步 Markdown 渲染器，保留原始图元配置。
+      const translated = t(String(content));
+      const html = typeof markdown === 'function' ? markdown(translated) :
+        markdown?.parse ? markdown.parse(translated) : translated;
       if (typeof html !== 'string') throw new TypeError('Tooltip only supports synchronous Markdown rendering');
       this.text.innerHTML = html;
       this.text.querySelectorAll('a').forEach((link) => {

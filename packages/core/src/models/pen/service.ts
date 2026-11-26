@@ -11,6 +11,7 @@ import { GradientType, Align } from './const';
 import { defaultAnchorFns } from './handle';
 import { getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
 import { AnchorMode, Mode, PlayState, type Options } from '../../types';
+import { t } from '../../locale';
 
 const ellipsis = '...';
 
@@ -1193,8 +1194,8 @@ export function calcTextLines(ctx: CanvasRenderingContext2D | OffscreenCanvasRen
   const textWidth = getTextLayoutWidth(pen);
   const textHeight = getTextLayoutHeight(pen);
 
-  // 保留图元原始文本，保留小数位只影响当前绘制结果，不能污染业务数据。
-  let text = pen.text == undefined ? '' : String(pen.text);
+  // 翻译和小数位格式只影响当前绘制结果，保留图元原文及业务数据。
+  let text = pen.text == undefined ? '' : t(String(pen.text));
   if (pen.keepDecimal != undefined && text.trim() !== '' && !isNaN(+text)) {
     text = (+text).toFixed(pen.keepDecimal);
   }
