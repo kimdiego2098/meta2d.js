@@ -8,6 +8,8 @@ import {
   afterUpdateFns,
   BackgroundType,
   calcLineRect,
+  canTransformSelection,
+  ControlPointType,
   canConnectAnchor,
   canUsePenAnchors,
   connectLine,
@@ -742,7 +744,8 @@ function onPickAnchor(this: Meta2d, e: MessageEvent) {
 }
 
 function onPickSize(this: Meta2d, e: MessageEvent) {
-  if (e.data.sizePoint && this.activeBoundary) {
+  // 在途回包可能晚于取消或限制变更，命中须服从当前选区的变换资格。
+  if (e.data.sizePoint && this.activeBoundary && canTransformSelection(this.activePens, this.options, ControlPointType.Size)) {
     this.hoverType = HoverType.Resize;
     this.sizeDirection = e.data.sizeDirection;
     this.topElement.style.cursor = getSizeCursor(e.data.sizeDirection, this.activeBoundary.rotate);
@@ -754,7 +757,8 @@ function onPickSize(this: Meta2d, e: MessageEvent) {
 }
 
 function onPickRotate(this: Meta2d, e: MessageEvent) {
-  if (e.data.rotatePoint) {
+  // 旋转与缩放使用相同准入，已退出的选区不能被旧回包恢复。
+  if (e.data.rotatePoint && this.activeBoundary && canTransformSelection(this.activePens, this.options, ControlPointType.Rotate)) {
     this.hoverType = HoverType.Rotate;
     this.topElement.style.cursor = getRotateCursor(e.data.rotatePoint.rotate, this.activeBoundary.rotate);
   } else if (this.hoverType === HoverType.Rotate) {
@@ -803,7 +807,23 @@ function onPickLinePosition(this: Meta2d, e: MessageEvent) {
 }
 
 function onActive(this: Meta2d, e: MessageEvent) {
-  const lastActivePens = this.activePens;
+  // 取消由主线程同步发布，已经没有选区时不接纳之前请求的几何回声。
+  if (!this.activePens.length) return;
+  // 局部框只能细化已确认的控制框，取消后重选须等新的完整边界。
+  if (e.data.box && !this.activeBoundary) return;
+
+  // 回包包含所有后代，须还原选中根集合；旧父组选区不能冒充当前显式选择的子项。
+  const selectedIds = new Set(this.activePens.map((pen) => pen.id));
+  const activeIds = new Set<string>(e.data.activeIds);
+  let rootCount = 0;
+  for (const id of activeIds) {
+    const pen = this.penMap.get(id);
+    if (!pen) return;
+    if (pen.parentId !== undefined && activeIds.has(pen.parentId)) continue;
+    if (!selectedIds.has(id)) return;
+    ++rootCount;
+  }
+  if (rootCount !== selectedIds.size) return;
 
   e.data.boundary && (this.activeBoundary = e.data.boundary);
   e.data.box && (this.activeBoundary.box = e.data.box);

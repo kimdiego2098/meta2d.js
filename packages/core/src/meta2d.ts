@@ -2233,16 +2233,17 @@ export class Meta2d extends HTMLElement {
 
   // 设置编辑器配置
   setOptions(o: Options) {
-    if (o) {
-      // 模式退出立即撤销运行输入，不能等迟到回执只检查那一刻的模式。
-      if (o.mode !== undefined && o.mode !== this.options.mode) {
-        cancelRuntimePointerEvents.call(this);
-      }
-      if (o.anchorMode == null) {
-        delete o.anchorMode;
-      }
-      Object.assign(this.options, o);
+    // 只有实际切换才拥有基础光标；局部配置和同值回声保留当前命中的反馈。
+    const modeChanged = o.mode !== undefined && o.mode !== this.options.mode;
+    const anchorModeChanged = o.anchorMode != null && o.anchorMode !== this.options.anchorMode;
+    // 模式退出立即撤销运行输入，不能等迟到回执只检查那一刻的模式。
+    if (modeChanged) {
+      cancelRuntimePointerEvents.call(this);
     }
+    if (o.anchorMode == null) {
+      delete o.anchorMode;
+    }
+    Object.assign(this.options, o);
 
     // 主线程也有一份探针（第 4.8 步）。三个 worker 各自在 onOption 里开，
     // 这里是主线程自己那一份 —— 见 dispatch()。
@@ -2274,12 +2275,15 @@ export class Meta2d extends HTMLElement {
     });
 
     this.clearUnavailableTransformPick();
-    if (o.anchorMode & AnchorMode.Drawline) {
-      this.topElement.style.cursor = `crosshair`;
-    } else if (o.anchorMode & AnchorMode.Pencil) {
-      this.topElement.style.cursor = `url('pencil.svg') 4 20, pointer`;
-    } else {
-      this.topElement.style.cursor = `default`;
+    // 初次连接也要投影宿主预置的完整配置，初始化资格取自画布生命周期。
+    if (anchorModeChanged || modeChanged || !this.initialized) {
+      if (this.options.anchorMode & AnchorMode.Drawline) {
+        this.topElement.style.cursor = `crosshair`;
+      } else if (this.options.anchorMode & AnchorMode.Pencil) {
+        this.topElement.style.cursor = `url('pencil.svg') 4 20, pointer`;
+      } else {
+        this.topElement.style.cursor = `default`;
+      }
     }
   }
 
@@ -4193,6 +4197,12 @@ export class Meta2d extends HTMLElement {
     // 编辑器的显式选区用于属性查看及解除锁定、隐藏；运行态仍只接受可操作图元。
     pens = pens?.filter((pen) => this.options.mode === Mode.Edit || (!pen.locked && pen.visible !== false));
 
+    // 显式空选区与运行态过滤后的空选区都经同一入口同步退场。
+    if (pens && !pens.length) {
+      this.clearActive();
+      return;
+    }
+
     if (pens) {
       if (pens.length === 1) {
         this.activePens = pens;
@@ -4362,6 +4372,9 @@ export class Meta2d extends HTMLElement {
 
     this.activePens.forEach((pen) => (pen.active = false));
     this.activePens = [];
+    // 主线程消费者立即看到取消结果，控制点只撤销自身命中，不清掉主体或锚点悬停。
+    this.activeBoundary = undefined;
+    this.clearUnavailableTransformPick();
     this.renderWorker.postMessage({
       action: WorkerMessage.Active,
     });

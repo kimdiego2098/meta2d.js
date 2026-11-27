@@ -195,7 +195,7 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Pick]: onPick,
   [WorkerMessage.PickLinePosition]: onPickLinePosition,
   [WorkerMessage.DragOver]: onDragOver,
-  [WorkerMessage.Active]: onActive,
+  [WorkerMessage.Active]: onActiveSelection,
   [WorkerMessage.ActiveAnchor]: onActiveAnchor,
   [WorkerMessage.Patch]: onPatch,
   [WorkerMessage.ImageFetched]: onImageFetched,
@@ -617,6 +617,12 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
   if (isPointerRequest) {
     self.postMessage({ action: WorkerMessage.PointerPickDone, pointerRequestId } satisfies PointerPickDoneMessage);
   }
+}
+
+/** 取消选区同时交还控制点去重缓存，立即重选同一坐标也能重新通知主线程。 */
+function onActiveSelection(e: MessageEvent) {
+  onActive(e);
+  if (!e.data.pens?.length && !e.data.calcBoxPens) clearTransformPick();
 }
 
 /** 约束更新会使旧命中失效，即使鼠标没动；恢复时同一坐标也能再次通知主线程。 */
