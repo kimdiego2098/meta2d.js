@@ -1,4 +1,5 @@
 import { WorkerMessage } from '../../types';
+import type { PickRequestMessage, PickResultMessage, PointerPickDoneMessage } from '../../types';
 import { penDefines } from '../../diagrams';
 import { fillDefaultAnchors } from '../../diagrams/base';
 import { getClosestPoint, getFlipRect, patchClone, PatchFlag, Pen, Point, Rect, PenCategory, isTinyPen } from '../../models';
@@ -345,7 +346,11 @@ function makePen(pen: Pen) {
 
 function onData(e: MessageEvent) {
   penMap.clear();
-  // 新文档的同坐标控制点仍需发送首次命中，旧画布的去重状态不能跨文档。
+  // 命中缓存属于当前文档，复用图元或锚点编号也必须交付新文档的首次结果。
+  hoverId = undefined;
+  _topId = undefined;
+  _anchor = undefined;
+  _cp = undefined;
   _sizePoint = undefined;
   _rotatePoint = undefined;
   let minX = Infinity;
@@ -485,27 +490,36 @@ function onTranslateScale(e: MessageEvent) {
   });
 }
 
-function onPick(e: MessageEvent) {
+function onPick(e: MessageEvent<PickRequestMessage>) {
   options.performance && console.time('pick');
 
+  // 线程内部统一使用当前消息合同，明确输入的完成要求只在入口判定一次。
+  const { x: pickX, y: pickY, connectFrom, pointerRequestId } = e.data;
+  const isPointerRequest = pointerRequestId !== undefined;
   const _tPick = probe.now();
   const { pen, anchor, linePoint, cp, rotatePoint, sizePoint, sizeDirection, top } =
-    resolveConnectedLineAnchor(pick(e.data.x, e.data.y), e.data.x, e.data.y, e.data.connectFrom) || {};
+    resolveConnectedLineAnchor(pick(pickX, pickY), pickX, pickY, connectFrom) || {};
   probe.time('pick', _tPick);
   // 最上层命中（Alt 直接选中用）。选中目标没变、只是在同一编组的子图元间移动时，单独补一条轻量消息
   const topId = top?.id;
   if (topId !== _topId) {
     _topId = topId;
     if (pen ? pen.id === hoverId && !anchor && pen.category !== PenCategory.Line : !hoverId) {
-      self.postMessage({ action: WorkerMessage.Pick, topOnly: true, topId });
+      self.postMessage({ action: WorkerMessage.Pick, topOnly: true, topId } satisfies PickResultMessage);
     }
   }
   if (pen) {
     if (pen.id === hoverId) {
+      // 连线主体会直接返回当前位置，明确输入不重复发送同一目标快照。
+      const isLineBody = pen.category === PenCategory.Line && !anchor;
+      // 明确输入补齐目标，仍复用未变的覆盖边界，不能为每次按下/松开重算重叠图元集合。
+      if (isPointerRequest && !isLineBody) {
+        self.postMessage({ action: WorkerMessage.Pick, hover: pen, linePoint, topId } satisfies PickResultMessage);
+      }
       if (anchor) {
         // 移入新锚点
         if (
-          !_anchor ||
+          isPointerRequest || !_anchor ||
           anchor.id !== _anchor.id ||
           anchor.x !== _anchor.x ||
           anchor.y !== _anchor.y ||
@@ -515,7 +529,7 @@ function onPick(e: MessageEvent) {
           _cp = cp;
           self.postMessage({ hover: pen, action: WorkerMessage.PickAnchor, anchor, linePoint, cp, topId });
         }
-      } else if (pen.category === PenCategory.Line) {
+      } else if (isLineBody) {
         _anchor = undefined;
         _cp = undefined;
         self.postMessage({
@@ -523,7 +537,7 @@ function onPick(e: MessageEvent) {
           hover: pen,
           linePoint,
           topId,
-        });
+        } satisfies PickResultMessage);
       } else if (_anchor) {
         _anchor = undefined;
         _cp = undefined;
@@ -531,13 +545,14 @@ function onPick(e: MessageEvent) {
       }
     } else {
       hoverId = pen.id;
+      // 锚点和控制点去重随图元身份一起切换，主体命中也必须撤销前一图元的缓存。
+      _anchor = anchor;
+      _cp = cp;
       // 计算图元覆盖了多少个其他图元，需要一起重绘
       const { penIds, boundary } = getPensInPenBoundary(pen);
       if (anchor) {
         // 移入新锚点
         // 图元已切换，即使锚点坐标重合也必须通知主线程，避免仍连接到上一条线。
-        _anchor = anchor;
-        _cp = cp;
         self.postMessage({
           action: WorkerMessage.PickAnchor,
           hover: pen,
@@ -556,13 +571,14 @@ function onPick(e: MessageEvent) {
           penIds,
           linePoint,
           topId,
-        });
+        } satisfies PickResultMessage);
       }
     }
-  } else if (hoverId) {
+  } else if (hoverId !== undefined || isPointerRequest) {
     hoverId = undefined;
     _anchor = undefined;
-    self.postMessage({ action: WorkerMessage.Pick, topId });
+    _cp = undefined;
+    self.postMessage({ action: WorkerMessage.Pick, topId } satisfies PickResultMessage);
   }
 
   if (sizePoint) {
@@ -597,6 +613,10 @@ function onPick(e: MessageEvent) {
   }
 
   options.performance && console.timeEnd('pick');
+  // 明确输入需要恰好一次完成信号，即使命中与上次相同或连续落在空白也不能被悬停去重吞掉。
+  if (isPointerRequest) {
+    self.postMessage({ action: WorkerMessage.PointerPickDone, pointerRequestId } satisfies PointerPickDoneMessage);
+  }
 }
 
 /** 约束更新会使旧命中失效，即使鼠标没动；恢复时同一坐标也能再次通知主线程。 */

@@ -1,3 +1,5 @@
+import type { Pen, Point, Rect } from '../models';
+
 export enum WorkerMessage {
   Init,
   Resize,
@@ -74,4 +76,67 @@ export enum WorkerMessage {
   Render,
   /** 主线程向绘制与交互线程同步语言及短文本词典快照。 */
   Locale,
+  /** calc 已发布本次明确输入的全部命中结果，主线程可以继续按顺序处理输入。 */
+  PointerPickDone,
+  /** utility 请求主线程读取当前通信变量，与连接配置更新分开分派。 */
+  RequestConnectionVars,
+  /** 主线程返回请求的变量快照，不触发连接的创建、替换或停止。 */
+  ConnectionVars,
+}
+
+/** 主线程向 calc 查询逻辑坐标；普通悬停允许去重，明确输入通过请求号等待完成。 */
+export interface PickRequestMessage {
+  action: WorkerMessage.Pick;
+  /** 位置采用画布逻辑坐标，不能与屏幕像素或视口偏移混用。 */
+  x: number;
+  y: number;
+  /** 编辑连线时区分连接起点与终点的锚点约束。 */
+  connectFrom?: boolean;
+  /** 仅明确输入携带，编号由主线程生成并在完成回执中原样返回。 */
+  pointerRequestId?: number;
+}
+
+/** calc 返回的悬停结果只更新命中状态，输入完成由独立消息表达。 */
+export interface PickResultMessage {
+  action: WorkerMessage.Pick;
+  /** 空命中省略图元，主线程据此清除旧悬停。 */
+  hover?: Pen;
+  /** 连线主体的最近位置用于后续编辑与运行交互。 */
+  linePoint?: Point;
+  /** 实际最上层图元用于组合内的直接选择与提示。 */
+  topId?: string;
+  /** 仅更新最上层编号时，不清除已有的悬停图元。 */
+  topOnly?: boolean;
+  /** 同一图元复用已计算边界，只有目标切换时才返回覆盖邻居。 */
+  boundary?: Rect;
+  penIds?: string[];
+}
+
+/** 输入完成与悬停结果分开发送，同一通道的消息顺序保证先更新目标再继续业务处理。 */
+export interface PointerPickDoneMessage {
+  action: WorkerMessage.PointerPickDone;
+  /** 原样返回请求号，主线程拒绝已经取消或属于其他输入的回执。 */
+  pointerRequestId: number;
+}
+
+/** 变量请求明确声明消费者，请求编号只负责关联，不承担协议路由。 */
+export interface ConnectionVarsRequestMessage {
+  action: WorkerMessage.RequestConnectionVars;
+  /** 原生通信消费者类别，配置更新不使用此消息。 */
+  source: 'iot' | 'sql';
+  /** 消费者生成的请求编号，主线程原样返回。 */
+  requestId: string;
+  /** 只读取本次模板需要的变量。 */
+  keys: string[];
+}
+
+/** 当前变量快照沿独立回执通道返回所属消费者。 */
+export interface ConnectionVarsMessage {
+  action: WorkerMessage.ConnectionVars;
+  /** 与请求中的消费者一致，不解析请求编号的内容。 */
+  source: ConnectionVarsRequestMessage['source'];
+  /** 回填原请求编号，由消费者判断请求是否仍有效。 */
+  requestId: string;
+  /** 变量值保留零、假和空串等有效业务值。 */
+  vars: Record<string, unknown>;
 }

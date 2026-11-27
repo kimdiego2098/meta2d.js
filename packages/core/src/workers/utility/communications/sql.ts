@@ -1,6 +1,7 @@
 import type { Connection, Datasource, SqlConfig } from '../../../types';
 import { replaceStringTemplateVars } from '../../../utils/vars';
 import { WorkerMessage } from '../../../types/message';
+import type { ConnectionVarsRequestMessage, ConnectionVarsMessage } from '../../../types/message';
 
 export function connectSQL(datasource: Datasource, callback: (msg: unknown, datasource: Datasource) => void): Connection {
   const config = datasource.connectConfig as SqlConfig;
@@ -125,7 +126,7 @@ export function sqlValues(key: string, value: unknown): Record<string, unknown> 
 let sequence = 0;
 const requests = new Map<string, (vars: Record<string, unknown>) => void>();
 
-/** 每次请求都向主线程读取最新变量，协议前缀用于隔离并发响应。 */
+/** 每次向主线程读取最新变量，请求号仅关联本消费者的并发响应。 */
 function requestVars(value: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (signal?.aborted) return Promise.resolve({});
   const keys = [...new Set([...(JSON.stringify(value) || '').matchAll(/\$\{([^}]+)\}/g)].map((match) => match[1]))];
@@ -141,10 +142,11 @@ function requestVars(value: unknown, signal?: AbortSignal): Promise<Record<strin
     const timer = setTimeout(() => finish({}), 5000);
     requests.set(requestId, finish);
     signal?.addEventListener('abort', abort, { once: true });
-    self.postMessage({ action: WorkerMessage.SetConnections, requestId, keys });
+    self.postMessage({ action: WorkerMessage.RequestConnectionVars, source: 'sql', requestId, keys } satisfies ConnectionVarsRequestMessage);
   });
 }
 
-export function onSqlVars(e: MessageEvent) {
-  requests.get(e.data.requestId)?.(e.data.vars || {});
+/** 变量回执只完成仍待决的查询准备，不重新安装连接配置。 */
+export function onSqlVars(e: MessageEvent<ConnectionVarsMessage>) {
+  requests.get(e.data.requestId)?.(e.data.vars);
 }

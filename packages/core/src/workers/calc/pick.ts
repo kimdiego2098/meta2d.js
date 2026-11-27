@@ -178,6 +178,12 @@ const PICK_TARGET_PER_CELL = 32;
  */
 export function initPickGrid(width = 1920, height = 1080, _offsetX = 0, _offsetY = 0, penCount?: number) {
   linePoints.clear();
+  // 网格初始化只用于线程初始化或新文档，锚点选择和临时绘线不能跨文档复用。
+  hover = undefined;
+  hoverAnchorId = undefined;
+  activeAnchorId = undefined;
+  inputtingPen = undefined;
+  drawingLine = undefined;
   selectedPens = undefined;
   activePen = undefined;
   activePens = undefined;
@@ -1021,6 +1027,9 @@ export function onActive(e: MessageEvent) {
     e.data[selectionKey] = current;
   }
 
+  // 同一连线的几何回声保留锚点选择，改选其它根图元时撤销原连线的控制点资格。
+  const previousActivePenId = activePen?.id;
+
   // 根据pens计算包围盒
   if (e.data.pens?.length && (!e.data.boundary || e.data.calcBoundary)) {
     selectedPens = e.data.pens.map((pen: Pen) => penMap.get(pen.id));
@@ -1097,6 +1106,7 @@ export function onActive(e: MessageEvent) {
     activeBoundary = undefined;
   }
 
+  if (activePen?.id !== previousActivePenId) activeAnchorId = undefined;
   updateBoundingCPs();
 }
 

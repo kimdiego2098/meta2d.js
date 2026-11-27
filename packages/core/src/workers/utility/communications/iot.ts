@@ -4,6 +4,7 @@ import type { Bind, IotBind } from '../../../models';
 import type { Connection, Datasource, HttpConfig, IotDevice, MqttConfig } from '../../../types';
 import { replaceStringTemplateVars } from '../../../utils/vars';
 import { WorkerMessage } from '../../../types/message';
+import type { ConnectionVarsRequestMessage, ConnectionVarsMessage } from '../../../types/message';
 import { normalizeMessageData } from './core';
 
 export interface IotConnectionPlan {
@@ -333,7 +334,7 @@ export function disconnectIot(connection: Connection) {
 let sequence = 0;
 const requests = new Map<string, (vars: Record<string, unknown>) => void>();
 
-/** 每次请求都向主线程读取最新变量，协议前缀用于隔离并发响应。 */
+/** 每次向主线程读取最新变量，请求号仅关联本消费者的并发响应。 */
 function requestVars(value: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (signal?.aborted) return Promise.resolve({});
   const keys = [...new Set([...(JSON.stringify(value) || '').matchAll(/\$\{([^}]+)\}/g)].map((match) => match[1]))];
@@ -349,10 +350,11 @@ function requestVars(value: unknown, signal?: AbortSignal): Promise<Record<strin
     const timer = setTimeout(() => finish({}), 5000);
     requests.set(requestId, finish);
     signal?.addEventListener('abort', abort, { once: true });
-    self.postMessage({ action: WorkerMessage.SetConnections, requestId, keys });
+    self.postMessage({ action: WorkerMessage.RequestConnectionVars, source: 'iot', requestId, keys } satisfies ConnectionVarsRequestMessage);
   });
 }
 
-export function onIotVars(e: MessageEvent) {
-  requests.get(e.data.requestId)?.(e.data.vars || {});
+/** 消费当前请求的变量快照，已取消或已完成的编号不会再次触发后续请求。 */
+export function onIotVars(e: MessageEvent<ConnectionVarsMessage>) {
+  requests.get(e.data.requestId)?.(e.data.vars);
 }

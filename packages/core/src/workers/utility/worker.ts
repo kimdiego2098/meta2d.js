@@ -1,4 +1,5 @@
 import { Meta2dData, Options, WorkerMessage } from '../../types';
+import type { ConnectionVarsMessage } from '../../types';
 import { deepClone } from '../../utils';
 import { renderBackground, setBackgroundCtx } from './background';
 import {
@@ -38,7 +39,8 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.FetchImage]: onFetchImage,
   [WorkerMessage.RenderGuidelines]: onRenderGuidelines,
   [WorkerMessage.RegisterConnection]: register,
-  [WorkerMessage.SetConnections]: onConnections,
+  [WorkerMessage.SetConnections]: onSetConnections,
+  [WorkerMessage.ConnectionVars]: onConnectionVars,
   [WorkerMessage.AddOrUpdateConnect]: onAddOrUpdateConnect,
   [WorkerMessage.StartConnect]: onStartConnect,
   [WorkerMessage.StopConnect]: onStopConnect,
@@ -58,13 +60,12 @@ if (typeof structuredClone === 'undefined') {
   globalThis.structuredClone = deepClone;
 }
 
-function onConnections(e: MessageEvent) {
-  // 带请求编号的消息只完成变量请求，不能进入连接配置流程。
-  if (!('requestId' in e.data)) return onSetConnections(e);
-  const { requestId } = e.data;
-  if (typeof requestId !== 'string') return;
-  if (requestId.startsWith('iot:')) onIotVars(e);
-  else if (requestId.startsWith('sql:')) onSqlVars(e);
+/** 变量回执只交给明确的消费者，不通过字段有无或请求编号内容猜测消息用途。 */
+function onConnectionVars(e: MessageEvent<ConnectionVarsMessage>) {
+  switch (e.data.source) {
+    case 'iot': onIotVars(e); break;
+    case 'sql': onSqlVars(e); break;
+  }
 }
 
 function onInit(e: MessageEvent) {

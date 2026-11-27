@@ -1,4 +1,5 @@
 import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, InteractionMode } from './types';
+import type { PickResultMessage, PointerPickDoneMessage, ConnectionVarsRequestMessage, ConnectionVarsMessage } from './types';
 import { ResizeCursors, RotateCursors } from './const';
 import { clearSvgCache, loadSvgAsImageBitmap } from './workers/utility/svg';
 import { Meta2d } from './meta2d';
@@ -34,6 +35,7 @@ import { DragAnchorType } from './workers/hover/const';
 import { dispatchEvent } from './meta2d-event';
 import { applyCollaboratePatch, onCollaborateCallback } from './workers/utility/collaborate';
 import { probe } from './perf/probe';
+import { resolveRuntimePointerPick } from './meta2d-mouse';
 
 const SVG_MAX_SIDE = 8192;
 
@@ -51,12 +53,13 @@ function applyPenPatch(pen: Pen, patch: Pen) {
 }
 
 export const messageFns: { [key: number]: Function } = {
-  [WorkerMessage.SetConnections]: onRequestVars,
+  [WorkerMessage.RequestConnectionVars]: onRequestVars,
   [WorkerMessage.RegisterPen]: onRegisterPen,
   [WorkerMessage.UpdateView]: onUpdateView,
   [WorkerMessage.DragOver]: onDragOver,
   [WorkerMessage.DragPens]: onDragPens,
   [WorkerMessage.Pick]: onPick,
+  [WorkerMessage.PointerPickDone]: onPointerPickDone,
   [WorkerMessage.PickAnchor]: onPickAnchor,
   [WorkerMessage.PickSize]: onPickSize,
   [WorkerMessage.PickRotate]: onPickRotate,
@@ -84,14 +87,15 @@ export const messageFns: { [key: number]: Function } = {
 /** 性能探针回传的等待者，由 meta2d.getPerfReport() 注册 */
 export const perfWaiters = new Map<string, (report: any) => void>();
 
-function onRequestVars(this: Meta2d, e: MessageEvent) {
-  const { requestId, keys } = e.data;
-  if (typeof requestId !== 'string' || (!requestId.startsWith('iot:') && !requestId.startsWith('sql:'))) return;
+/** 按明确的变量请求返回当前快照，请求编号只关联结果，不区分通信类型。 */
+function onRequestVars(this: Meta2d, e: MessageEvent<ConnectionVarsRequestMessage>) {
+  const { source, requestId, keys } = e.data;
   this.utilityWorker.postMessage({
-    action: WorkerMessage.SetConnections,
+    action: WorkerMessage.ConnectionVars,
+    source,
     requestId,
     vars: this.getCommunicationVars(keys),
-  });
+  } satisfies ConnectionVarsMessage);
 }
 
 function onPerfReport(this: Meta2d, e: MessageEvent) {
@@ -548,7 +552,19 @@ function onDragPens(this: Meta2d, e: MessageEvent) {
   }
 }
 
-function onPick(this: Meta2d, e: MessageEvent) {
+/** 完成回执只推进匹配的输入；之前的拾取消息已经按同一通道顺序应用。 */
+function onPointerPickDone(this: Meta2d, e: MessageEvent<PointerPickDoneMessage>) {
+  resolveRuntimePointerPick.call(this, e.data.pointerRequestId);
+}
+
+/** 主体和控制点退出共用基础光标，禁用状态优先于编辑或交互资格。 */
+function getHoverCursor(pen: Pen | undefined, mode: Mode) {
+  if (!pen) return 'default';
+  if (pen.disabled === true) return 'not-allowed';
+  return mode === Mode.Edit || pen.interactive ? 'pointer' : 'default';
+}
+
+function onPick(this: Meta2d, e: MessageEvent<PickResultMessage>) {
   this.hoverTopId = e.data.topId;
   this.tooltip?.pick(e.data.topId || (e.data.topOnly ? this.hover?.id : e.data.hover?.id));
   if (e.data.topOnly) {
@@ -568,7 +584,7 @@ function onPick(this: Meta2d, e: MessageEvent) {
 
   // 主体命中必须恢复基础光标，包括同一连线离开端点和移入不可交互图元的情况。
   if (this.options.anchorMode < AnchorMode.Drawline) {
-    this.topElement.style.cursor = this.hover && (this.options.mode === Mode.Edit || this.hover.interactive) ? 'pointer' : 'default';
+    this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
   }
 
   if (lastHover && (!this.hover || this.hover.id !== lastHover.id)) {
@@ -584,10 +600,6 @@ function onPick(this: Meta2d, e: MessageEvent) {
     delete this.hover.container;
   } else if (this.hover) {
     delete this.hover.container;
-    if (this.options.anchorMode < AnchorMode.Drawline) {
-      this.topElement.style.cursor =
-        this.hover.disabled === true ? 'not-allowed' : this.hover.interactive ? 'pointer' : 'default';
-    }
     if (this.hover.interactive) {
       this.renderWorker.postMessage({
         action: WorkerMessage.Hover,
@@ -677,9 +689,9 @@ function onPickAnchor(this: Meta2d, e: MessageEvent) {
       this.topElement.style.cursor = 'pointer';
     } else if (this.options.anchorMode < AnchorMode.Drawline) {
       // 连线状态
-      if (this.hover.category !== PenCategory.Line || this.options.anchorMode & AnchorMode.Drawline) {
+      if (this.hover.category !== PenCategory.Line) {
         this.topElement.style.cursor = 'crosshair';
-      } else if (this.hover.category === PenCategory.Line) {
+      } else {
         // 选中单个连线，然后再选中其锚点时，认为是编辑连线
         if (this.activePens?.length === 1 && this.activePens[0].id === this.hover.id) {
           this.topElement.style.cursor = 'move';
@@ -709,23 +721,23 @@ function onPickAnchor(this: Meta2d, e: MessageEvent) {
     return;
   }
 
-  if (this.hoverAnchor) {
-    this.hoverAnchor = undefined;
-    this.hoverLinePoint = undefined;
-    if (this.editingAnchor) {
-      this.topElement.style.cursor =
-        this.hover && !this.hover.locked && !this.hover.disableAnchor
-          ? this.hover.category === PenCategory.Line
-            ? this.hoverLinePoint
-              ? 'pointer'
-              : 'default'
-            : 'pointer'
-          : 'default';
-    } else if (this.options.anchorMode < AnchorMode.Drawline) {
-      this.topElement.style.cursor = this.hover?.disabled === true ? 'not-allowed' : 'pointer';
-    }
-    this.hoverType = HoverType.None;
-    this.hoverWorker.postMessage({ action: WorkerMessage.PickAnchor });
+  // 临时新增锚点没有 hoverAnchor 对象，退出资格由当前锚点命中类型决定。
+  switch (this.hoverType) {
+    case HoverType.NodeAnchor:
+    case HoverType.LineAnchor:
+    case HoverType.LineAnchorCp1:
+    case HoverType.LineAnchorCp2:
+      this.hoverAnchor = undefined;
+      this.hoverLinePoint = undefined;
+      if (this.editingAnchor) {
+        this.topElement.style.cursor =
+          this.hover && !this.hover.locked && !this.hover.disableAnchor && this.hover.category !== PenCategory.Line
+            ? 'pointer' : 'default';
+      } else if (this.options.anchorMode < AnchorMode.Drawline) {
+        this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
+      }
+      this.hoverType = HoverType.None;
+      this.hoverWorker.postMessage({ action: WorkerMessage.PickAnchor, editingAnchor: null });
   }
 }
 
@@ -734,8 +746,9 @@ function onPickSize(this: Meta2d, e: MessageEvent) {
     this.hoverType = HoverType.Resize;
     this.sizeDirection = e.data.sizeDirection;
     this.topElement.style.cursor = getSizeCursor(e.data.sizeDirection, this.activeBoundary.rotate);
-  } else if (this.topElement.style.cursor !== 'default') {
-    this.topElement.style.cursor = 'default';
+  } else if (this.hoverType === HoverType.Resize) {
+    // 同轮较早的主体或锚点命中可以接管状态，旧控制点退出只清理仍属于自己的状态。
+    this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
     this.hoverType = HoverType.None;
   }
 }
@@ -744,8 +757,9 @@ function onPickRotate(this: Meta2d, e: MessageEvent) {
   if (e.data.rotatePoint) {
     this.hoverType = HoverType.Rotate;
     this.topElement.style.cursor = getRotateCursor(e.data.rotatePoint.rotate, this.activeBoundary.rotate);
-  } else if (this.topElement.style.cursor !== 'default') {
-    this.topElement.style.cursor = 'default';
+  } else if (this.hoverType === HoverType.Rotate) {
+    // 光标是状态的投影，不能用它判断是否仍应撤销旋转命中。
+    this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
     this.hoverType = HoverType.None;
   }
 }

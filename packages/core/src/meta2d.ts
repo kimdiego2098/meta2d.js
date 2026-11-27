@@ -52,6 +52,7 @@ import {
   handleClick,
   InteractionStateMachine,
   HoverTypeHandler,
+  cancelRuntimePointerEvents,
 } from './meta2d-mouse';
 import { snapToPen } from './meta2d-service';
 import {
@@ -308,6 +309,8 @@ export class Meta2d extends HTMLElement {
    */
   pickFrame: number;
   pendingPick: { x: number; y: number };
+  /** 原生失焦与取消同步终止尚未确认的运行输入，退场时移除所属窗口监听。 */
+  private cancelRuntimePointer = () => cancelRuntimePointerEvents.call(this);
   /** 上一个处理过的 mousemove，用于跳过浏览器在原位置补发的重复事件（见 handleMouseMove） */
   lastMove: { x: number; y: number; offsetX: number; offsetY: number; buttons: number; keys: number };
 
@@ -819,6 +822,8 @@ export class Meta2d extends HTMLElement {
     this.topElement.onmouseup = handleMouseUp.bind(this);
     this.topElement.ondblclick = handleDblclick.bind(this);
     this.topElement.onmouseleave = handleMouseLeave.bind(this);
+    this.topElement.addEventListener('pointercancel', this.cancelRuntimePointer);
+    this.topElement.addEventListener('touchcancel', this.cancelRuntimePointer);
     this.topElement.onwheel = handleWheel.bind(this);
 
     // ios
@@ -1442,6 +1447,7 @@ export class Meta2d extends HTMLElement {
   };
 
   open(data?: Meta2dData) {
+    cancelRuntimePointerEvents.call(this);
     this.drawingSession++;
     // 输入中换数据：先退出输入，否则之后失焦触发的 exitTextInput 会去读已不存在的图元
     this.cancelTextInput();
@@ -1453,6 +1459,12 @@ export class Meta2d extends HTMLElement {
     this.hoverTopId = undefined;
     this.hoverLinePoint = undefined;
     this.hoverBoundary = undefined;
+    // 新文档同步撤销旧命中的交互资格，不能等待下一次拾取回包才清理。
+    this.hoverType = HoverType.None;
+    this.hoverAnchor = undefined;
+    this.hoverCp = undefined;
+    this.lastMove = undefined;
+    this.topElement.style.cursor = 'default';
     this.activeBoundary = undefined;
     this.activePens = [];
     this.guideLines = [];
@@ -2222,6 +2234,10 @@ export class Meta2d extends HTMLElement {
   // 设置编辑器配置
   setOptions(o: Options) {
     if (o) {
+      // 模式退出立即撤销运行输入，不能等迟到回执只检查那一刻的模式。
+      if (o.mode !== undefined && o.mode !== this.options.mode) {
+        cancelRuntimePointerEvents.call(this);
+      }
       if (o.anchorMode == null) {
         delete o.anchorMode;
       }
@@ -5207,6 +5223,7 @@ export class Meta2d extends HTMLElement {
   // Web组件函数
   connectedCallback() {
     ++this.connectionId;
+    window.addEventListener('blur', this.cancelRuntimePointer);
     themeManager.ensureStyle(this);
     if (this.initialized) {
       window.addEventListener('resize', this.handleWindowResize);
@@ -5239,6 +5256,7 @@ export class Meta2d extends HTMLElement {
   }
   // 当元素从文档中移除时调用，需要清理自定义资源（如定时器、外部事件监听器等）
   disconnectedCallback() {
+    window.removeEventListener('blur', this.cancelRuntimePointer);
     this.clearWindowResize();
     const connectionId = ++this.connectionId;
     // appendChild 调整 DOM 图元层级时会同步断开并重连子画布；等本轮移动结束再决定是否销毁 Worker。
@@ -5249,6 +5267,7 @@ export class Meta2d extends HTMLElement {
   }
 
   private dispose() {
+    cancelRuntimePointerEvents.call(this);
     this.drawingSession++;
     this.removeLocaleListener?.();
     this.removeLocaleListener = undefined;

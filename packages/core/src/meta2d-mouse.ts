@@ -1,5 +1,6 @@
 import { probe } from './perf/probe';
 import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, RuleStyle, InteractionMode } from './types';
+import type { PickRequestMessage } from './types';
 import { RuleStyleConfigs, RuleGapConfigs, VALID_TRANSITIONS } from './const';
 import { Meta2d } from './meta2d';
 import { translatePens } from './meta2d-keyevent';
@@ -42,6 +43,113 @@ import {
 } from './models';
 import { fileToBase64, s8, uploadFile } from './utils';
 import { DragAnchorType } from './workers/hover/const';
+
+/** 运行输入冻结原始坐标与视口，下一事件只能接在本次拾取确认之后。 */
+interface RuntimePointerInput {
+  event: MouseEvent;
+  handler: (this: Meta2d, event: MouseEvent) => void;
+  pick: boolean;
+  x: number;
+  y: number;
+  view: { x: number; y: number; scale: number };
+  next?: RuntimePointerInput;
+}
+
+/** 链式队列按事件顺序消费，连续输入不复制整队列或丢失移动增量。 */
+interface RuntimePointerQueue {
+  first?: RuntimePointerInput;
+  last?: RuntimePointerInput;
+  current?: RuntimePointerInput;
+  requestId?: number;
+  replaying: boolean;
+}
+
+/** 等待状态只属于当前画布；全局单调回执号避免旧文档回包接管新输入。 */
+const runtimePointers = new WeakMap<Meta2d, RuntimePointerQueue>();
+let runtimePointerRequestId = 0;
+
+/** 原始事件离开派发阶段后offset可能改变，延迟处理必须使用按下时的完整鼠标快照。 */
+function captureRuntimePointer(e: MouseEvent): MouseEvent {
+  const event = new MouseEvent(e.type, {
+    bubbles: e.bubbles, cancelable: e.cancelable, composed: e.composed, view: e.view, detail: e.detail,
+    screenX: e.screenX, screenY: e.screenY, clientX: e.clientX, clientY: e.clientY,
+    ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey,
+    button: e.button, buttons: e.buttons, relatedTarget: e.relatedTarget,
+  });
+  Object.defineProperties(event, {
+    offsetX: { value: e.offsetX }, offsetY: { value: e.offsetY },
+    movementX: { value: e.movementX }, movementY: { value: e.movementY }, target: { value: e.target },
+  });
+  return event;
+}
+
+/** 文档、连接或原生手势已退出时释放等待输入，迟到回执不得再触发图元行为。 */
+export function cancelRuntimePointerEvents(this: Meta2d): void {
+  runtimePointers.delete(this);
+  // 已确认按下后等待队列可能已耗尽，运行手势仍须在原生取消时撤销。
+  if (this.options.mode === Mode.Run) this.mousedown = undefined;
+}
+
+/** 回放仍进入原来的图元与业务处理器，不能另建绕过原约束的操作入口。 */
+function replayRuntimePointer(this: Meta2d, state: RuntimePointerQueue, input: RuntimePointerInput): void {
+  state.replaying = true;
+  try { input.handler.call(this, input.event); }
+  finally { state.replaying = false; }
+}
+
+/** 一次只有一个明确输入等待calc回执，普通鼠标移动继续复用现有帧合并。 */
+function drainRuntimePointers(this: Meta2d, state: RuntimePointerQueue): void {
+  while (runtimePointers.get(this) === state && !state.requestId && !state.replaying) {
+    const input = state.first;
+    if (!input) { runtimePointers.delete(this); return; }
+    state.first = input.next;
+    if (!state.first) state.last = undefined;
+    input.next = undefined;
+    if (this.options.mode !== Mode.Run || !this.isConnected) { cancelRuntimePointerEvents.call(this); return; }
+    if (input.pick) {
+      state.current = input;
+      state.requestId = ++runtimePointerRequestId;
+      // 冲刷较早悬停后再发本次位置；calc按同一消息通道确认，不在主线程重新遍历画布。
+      flushPick.call(this);
+      try { this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: input.x, y: input.y, pointerRequestId: state.requestId } satisfies PickRequestMessage); }
+      catch (error) { cancelRuntimePointerEvents.call(this); throw error; }
+      return;
+    }
+    replayRuntimePointer.call(this, state, input);
+  }
+}
+
+/** 明确运行输入不能消费旧hover；等待中的移动按原顺序保留，中键视口手势沿原路径处理。 */
+export function deferRuntimePointer(this: Meta2d, e: MouseEvent, handler: RuntimePointerInput['handler'], pick = true): boolean {
+  const existing = runtimePointers.get(this);
+  if (this.options.mode !== Mode.Run || existing?.replaying || (!existing && (!pick || e.button === 1))) return false;
+  e.preventDefault();
+  const scale = this.data.scale || 1;
+  const input: RuntimePointerInput = { event: captureRuntimePointer(e), handler, pick: pick && e.button !== 1,
+    x: (e.offsetX - this.data.x) / scale, y: (e.offsetY - this.data.y) / scale,
+    view: { x: this.data.x, y: this.data.y, scale: this.data.scale } };
+  const state: RuntimePointerQueue = existing || { replaying: false };
+  if (state.last) state.last.next = input;
+  else state.first = input;
+  state.last = input;
+  runtimePointers.set(this, state);
+  drainRuntimePointers.call(this, state);
+  return true;
+}
+
+/** 常规拾取消息已先应用，唯一回执才允许本次操作消费目标；换视口或换文档直接失效。 */
+export function resolveRuntimePointerPick(this: Meta2d, requestId: number): void {
+  const state = runtimePointers.get(this), input = state?.current;
+  if (!state || !input || state.requestId !== requestId) return;
+  if (this.options.mode !== Mode.Run || !this.isConnected || input.view.x !== this.data.x || input.view.y !== this.data.y || input.view.scale !== this.data.scale) {
+    cancelRuntimePointerEvents.call(this);
+    return;
+  }
+  state.current = undefined;
+  state.requestId = undefined;
+  try { replayRuntimePointer.call(this, state, input); }
+  finally { drainRuntimePointers.call(this, state); }
+}
 
 /**
  * 交互状态机
@@ -221,6 +329,7 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
   flushPick.call(this);
   window.getSelection().removeAllRanges();
   this.topElement.focus();
+  if (deferRuntimePointer.call(this, e, handleMouseDown)) return;
 
   if (e.button === 0 && this.onContextMenu) {
     this.onContextMenu(e, false);
@@ -705,7 +814,7 @@ function handleRightClickDown(this: Meta2d): void {
   }
 
   // 右键选中图元
-  if (this.hover && (this.options.mode || this.hover)) {
+  if (this.hover) {
     const found = this.activePens.findIndex((item: Pen) => item.id === this.hover.id);
     if (found < 0) {
       this.activePens = [this.penMap.get(this.hover.id)];
@@ -913,6 +1022,7 @@ function handleGuidelineMouseDown(this: Meta2d): void {
 }
 
 export function handleClick(this: Meta2d, e: MouseEvent) {
+  if (deferRuntimePointer.call(this, e, handleClick)) return;
   if (!this.hover || !this.hover.id) {
     return;
   }
@@ -925,6 +1035,7 @@ export function handleClick(this: Meta2d, e: MouseEvent) {
 }
 
 export function handleDblclick(this: Meta2d, e: MouseEvent) {
+  if (deferRuntimePointer.call(this, e, handleDblclick)) return;
   if (!this.hover || !this.hover.id) {
     return;
   }
@@ -1014,7 +1125,7 @@ function flushPick(this: Meta2d): void {
           ? this.drawingLineDragFrom
           : undefined
     : undefined;
-  this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom });
+  this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom } satisfies PickRequestMessage);
 }
 
 /**
@@ -1042,7 +1153,7 @@ export function flushHoverMove(this: Meta2d): void {
 
 export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
   e.preventDefault();
-
+  if (deferRuntimePointer.call(this, e, handleMouseMove, false)) return;
 
   const pos = this.toLogicalMouse(e);
   // 浏览器会在原位置补发 mousemove（实测拖拽中 79/155 个：同位置、movement 为 0，距上一个中位 5.2ms），
@@ -1336,6 +1447,7 @@ function handleCanvasModeMove(this: Meta2d): void {
 
 export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
   e.preventDefault();
+  if (deferRuntimePointer.call(this, e, handleMouseUp)) return;
 
   // 松手前把挂起的平移落地。mousedown 一清空，abs 模式就算不出位移了（见 flushTranslate），
   // 不冲刷的话拖拽的最后一帧位移会被丢掉。
