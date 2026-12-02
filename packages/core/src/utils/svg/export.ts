@@ -35,7 +35,7 @@ import { getPathBBox, getPathBBoxCache } from '../../workers/utility/svg';
 import { pSBC } from '../color';
 import { getProgressRatio } from '../progress';
 import { getSvgDraw } from './registry';
-import { drawVector } from '../../diagrams/base/vector';
+import { drawVector, preloadVectorImages } from '../../diagrams/base/vector';
 import { getLocaleSnapshot, withLocaleSnapshot, type Meta2dLocaleSnapshot } from '../../locale';
 
 type SvgContext = CanvasRenderingContext2D & {
@@ -606,7 +606,11 @@ export async function exportToSvg(
     throw new Error(message);
   }
 
-  const assets = await loadAssets(meta2d, pens);
+  const [assets] = await Promise.all([
+    loadAssets(meta2d, pens),
+    // 注册绘制器拥有自己的资源快照与取消流程，只有原生矢量回退使用内置图片仓库。
+    getSvgDraw(meta2d, 'vector') ? undefined : preloadVectorImages(pens, (id) => meta2d.data.vectors?.[id]),
+  ]);
   const content = withLocaleSnapshot(locale, () => {
     const ctx = new Canvas2Svg(rect.width, rect.height);
     ctx.textBaseline = 'middle';

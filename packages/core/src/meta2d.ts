@@ -140,6 +140,7 @@ import { default as mitt, Emitter } from 'mitt';
 import { snapdom } from '@zumer/snapdom';
 import { executeActions, shouldExecute, isRelated } from './meta2d-event';
 import { Dialog } from './component/dialog';
+import { Popconfirm } from './component/popconfirm';
 import { Tooltip } from './component/tooltip';
 import { MessageBox, MessageOptions, closeAll, refreshMessageBoxes } from './component/messageBox';
 import { ViewMap } from './map';
@@ -256,6 +257,8 @@ export class Meta2d extends HTMLElement {
   inputElement: HTMLElement;
 
   dialog?: Dialog;
+  popconfirm?: Popconfirm;
+  eventConfirmQueue: Promise<void> = Promise.resolve();
   tooltip?: Tooltip;
   resizeObserver?: ResizeObserver;
   private viewportWidth = 0;
@@ -852,6 +855,7 @@ export class Meta2d extends HTMLElement {
     this.clientRect = this.topElement.getBoundingClientRect();
 
     this.tooltip = new Tooltip(this);
+    this.popconfirm = new Popconfirm(this);
   }
 
   private preventEvent(e: MouseEvent) {
@@ -2069,8 +2073,19 @@ export class Meta2d extends HTMLElement {
   }
 
   getData() {
-    const data = structuredClone(this.data);
+    // vector共享几何不参与深拷贝
+    const vectors = this.data.vectors;
+    this.data.vectors = undefined;
+    let data: Meta2dData;
+    try {
+      data = structuredClone(this.data);
+    } finally {
+      this.data.vectors = vectors;
+    }
+    delete data.vectors;
     const pens = Array.from(this.penMap.values()).sort((a, b) => a.index - b.index);
+    const referencedVectors = this.collectReferencedVectors(pens);
+    referencedVectors && (data.vectors = referencedVectors);
     for (const pen of pens) {
 
       // 克隆图元对象，避免修改 penMap 中的原始数据
@@ -5092,6 +5107,8 @@ export class Meta2d extends HTMLElement {
     const renderPenIds = [];
     const animatePenIds = [];
     const animationMap: { [penId: string]: Animation } = {};
+    // 播放选择随启动消息同步到计算与绘制线程，暂停、停止不重传动画定义。
+    const currentAnimationMap: Record<string, number> = {};
     const connectedLines: { [peiId: string]: ConnectLine[] } = {};
     // 启动时按身份合并组合快照，重叠目标不重复克隆同一后代。
     const groupPenMap = new Map<string, Pen>();
@@ -5129,6 +5146,7 @@ export class Meta2d extends HTMLElement {
       } else {
         animationMap[pen.id] = pen.animations[pen.currentAnimation ?? 0];
       }
+      currentAnimationMap[pen.id] = pen.currentAnimation ?? 0;
 
       if (pen.connectedLines) {
         connectedLines[pen.id] = pen.connectedLines;
@@ -5137,13 +5155,16 @@ export class Meta2d extends HTMLElement {
 
     // 绘制器依据 play 决定是否显示普通连线动画，不能只通知 GIF 播放器。
     if (renderPenIds.length) {
-      this.renderWorker.postMessage({ action: WorkerMessage.UpdateAnimateState, penIds: renderPenIds, state });
+      this.renderWorker.postMessage({
+        action: WorkerMessage.UpdateAnimateState, penIds: renderPenIds, state,
+        ...(state === PlayState.Playing ? { currentAnimationMap } : {}),
+      });
     }
 
     // 发送普通动画控制到 calc Worker
     if (animatePenIds.length) {
       this.calcWorker.postMessage(state === PlayState.Playing
-        ? { action: animateAction, penIds: animatePenIds, animationMap, connectedLines,
+        ? { action: animateAction, penIds: animatePenIds, animationMap, currentAnimationMap, connectedLines,
           groupPens: Array.from(groupPenMap.values()) }
         : { action: animateAction, penIds: animatePenIds });
     }
@@ -5292,6 +5313,8 @@ export class Meta2d extends HTMLElement {
     this.hoverMoveFrame && cancelAnimationFrame(this.hoverMoveFrame);
     this.map?.destroy();
     this.map = undefined;
+    this.popconfirm?.destroy();
+    this.popconfirm = undefined;
     this.tooltip?.destroy();
     this.tooltip = undefined;
     this.toPngCallbacks.clear();

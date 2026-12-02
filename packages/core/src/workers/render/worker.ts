@@ -3412,7 +3412,7 @@ function applyAnimationItem(data: any): Pen[] | undefined {
 }
 
 function onUpdateAnimateState(e: MessageEvent) {
-  const { penIds, state } = e.data;
+  const { penIds, state, currentAnimationMap } = e.data;
   const gifPens = new Map<string, Pen>();
   const gifRects = [];
 
@@ -3420,6 +3420,9 @@ function onUpdateAnimateState(e: MessageEvent) {
     const pen = penMap.get(id);
     if (!pen) return;
     pen.play = state;
+    if (currentAnimationMap?.[id] != undefined) {
+      pen.currentAnimation = currentAnimationMap[id];
+    }
 
     const player = gifPlayers[id];
     if (!player) return;
