@@ -2772,6 +2772,13 @@ export function renderImage(ctx: OffscreenCanvasRenderingContext2D, pen: Pen, im
   }
   const rect = calcImageRect(pen, image);
   ctx.save();
+  // 滤镜只处理静态图片；裁剪模糊到图片范围，保持局部重绘的几何边界。
+  if (pen.type === 'image' && pen.filter) {
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.width, rect.height);
+    ctx.clip();
+    ctx.filter = pen.filter;
+  }
   if (pen.imageRadius) {
     clipRoundRect(ctx, rect, pen.imageRadius);
   }

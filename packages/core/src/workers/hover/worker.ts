@@ -2106,6 +2106,13 @@ function renderImage(ctx: CanvasRenderingContext2D, pen: Pen, image: CanvasImage
 
   const rect = calcImageRect(pen, image);
   ctx.save();
+  // 拖拽预览沿用静态图片滤镜和裁剪范围，恢复后不影响选框与其他图元。
+  if (pen.type === 'image' && pen.filter) {
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.width, rect.height);
+    ctx.clip();
+    ctx.filter = pen.filter;
+  }
   if (pen.imageRadius) {
     clipRoundRect(ctx, rect, pen.imageRadius);
   }

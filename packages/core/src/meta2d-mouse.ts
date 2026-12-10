@@ -1074,7 +1074,7 @@ export function handleDblclick(this: Meta2d, e: MouseEvent) {
 }
 
 /**
- * 按帧合并拾取请求（M9 / G3）。
+ * 按帧合并拾取请求。使用原始屏幕坐标反算拾取位置，保留锚点的固定屏幕命中范围。
  *
  * 一帧内可能到来多个 mousemove，但拾取
  * 是无副作用的纯查询，只有最后一个位置的结果会被渲染出来，中间的都是白算。
@@ -1083,8 +1083,10 @@ export function handleDblclick(this: Meta2d, e: MouseEvent) {
  * `preventDefault()` 要在真实事件上调用，状态机迁移不能乱序，`e.movementX/movementY`
  * 是逐事件增量、丢事件就会丢位移。
  */
-function requestPick(this: Meta2d, x: number, y: number): void {
-  this.pendingPick = { x, y };
+function requestPick(this: Meta2d, e: MouseEvent): void {
+  const { x, y } = this.data;
+  const scale = this.data.scale || 1;
+  this.pendingPick = { x: (e.offsetX - x) / scale, y: (e.offsetY - y) / scale };
   // A/B 开关：关掉合并即退回逐事件拾取，用于现场比对 hover 延迟（见 Options）
   if (this.options.disablePickCoalescing) {
     flushPick.call(this);
@@ -1187,7 +1189,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
       return;
 
     case InteractionMode.DrawingLine:
-      handleDrawingLineMove.call(this);
+      handleDrawingLineMove.call(this, e);
       return;
 
     case InteractionMode.DrawingLineDragFrom:
@@ -1200,7 +1202,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
       return;
 
     case InteractionMode.DrawingLineDragAnchor:
-      handleDrawingLineDragAnchor.call(this);
+      handleDrawingLineDragAnchor.call(this, e);
       return;
 
     case InteractionMode.DrawingPencil:
@@ -1277,9 +1279,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
       this.interactionStateMachine.transition(InteractionMode.CanvasSelectPens);
     }
   } else {
-    // 悬停按原始屏幕位置反算世界坐标，避免世界坐标取整在放大时扩大或吞掉锚点命中区。
-    const scale = this.data.scale || 1;
-    requestPick.call(this, (e.offsetX - this.data.x) / scale, (e.offsetY - this.data.y) / scale);
+    requestPick.call(this, e);
 
     if (this.editingAnchor) {
       const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
@@ -1300,7 +1300,7 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
 /**
  * 处理连线绘制移动
  */
-function handleDrawingLineMove(this: Meta2d): void {
+function handleDrawingLineMove(this: Meta2d, e: MouseEvent): void {
   this.hoverWorker.postMessage({
     action: WorkerMessage.DrawingLine,
     lineType: this.drawingLineType ?? this.lineType,
@@ -1308,7 +1308,7 @@ function handleDrawingLineMove(this: Meta2d): void {
     shift: this.mousePos.shiftKey,
     ctrl: this.mousePos.ctrlKey,
   });
-  requestPick.call(this, this.mousePos.x, this.mousePos.y);
+  requestPick.call(this, e);
 }
 
 /**
@@ -1381,7 +1381,7 @@ function getDragAnchorType(this: Meta2d): DragAnchorType {
 /**
  * 处理连线锚点拖拽
  */
-function handleDrawingLineDragAnchor(this: Meta2d): void {
+function handleDrawingLineDragAnchor(this: Meta2d, e: MouseEvent): void {
   if (!this.draggingAnchor) {
     this.draggingAnchor = true;
     this.renderWorker.postMessage({
@@ -1427,7 +1427,7 @@ function handleDrawingLineDragAnchor(this: Meta2d): void {
     anchors?.length >= 2 &&
     (anchors[0].id === lineAnchorId || anchors[anchors.length - 1].id === lineAnchorId)
   ) {
-    requestPick.call(this, this.mousePos.x, this.mousePos.y);
+    requestPick.call(this, e);
   }
 }
 

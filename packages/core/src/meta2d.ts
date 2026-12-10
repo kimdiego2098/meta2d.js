@@ -22,7 +22,7 @@ import {
 } from './types';
 import { GroupStylePropSet, RotateCursors, collaboratePageKeys, defaultOptions } from './const';
 import { KeydownFns, translatePens } from './meta2d-keyevent';
-import { loadImages, messageFns, perfWaiters } from './meta2d-message';
+import { getHoverCursor, loadImages, messageFns, perfWaiters } from './meta2d-message';
 import { PerfReport } from './perf/types';
 import { probe } from './perf/probe';
 import {
@@ -273,6 +273,10 @@ export class Meta2d extends HTMLElement {
   private windowResizeStyles?: Record<WindowResizeStyleProperty, WindowResizeStyle>;
   private windowResizeViewHandler?: (payload?: { resizeId?: number }) => void;
   private initialized = false;
+  /** 普通元素移除后自动释放；有明确销毁入口的缓存宿主可接管实例寿命。 */
+  disposeOnDisconnect = true;
+  /** 离屏画布转移后不可再次初始化，资源销毁是实例的最终状态。 */
+  private destroyed = false;
   /** 语言订阅归当前连接周期所有，画布销毁后不再访问已退出的线程。 */
   private removeLocaleListener?: () => void;
   private connectionId = 0;
@@ -391,6 +395,8 @@ export class Meta2d extends HTMLElement {
   drawingLineTo?: { penId: string; anchorId: string };
   draggingAnchor?: boolean;
   editingAnchor: boolean = false;
+  /** 锚点编辑强制显示锚点，退出时恢复独立的普通悬停偏好。 */
+  private anchorHoverModeBeforeEdit = AnchorMode.Hidden;
 
   actions: Action[] = [];
   actionIndex = -1; // redo的前一个动作，undo直接获取
@@ -1482,14 +1488,12 @@ export class Meta2d extends HTMLElement {
     this.drawingLineFrom = undefined;
     this.drawingLineTo = undefined;
     this.draggingAnchor = undefined;
+    const anchorMode = this.anchorHoverMode;
     this.editingAnchor = false;
     this.collaborate = undefined;
     this.collaboratePointers.clear();
     this.hoverWorker?.postMessage({ action: WorkerMessage.Collaborate, clear: true });
 
-    let anchorMode = this.options?.anchorMode || AnchorMode.Hidden;
-    anchorMode &= ~AnchorMode.Drawline;
-    anchorMode &= ~AnchorMode.Pencil;
     this.setOptions({ anchorMode });
 
     // 打开新图纸时保留实例初始化阶段配置的图标字体，避免数据未携带 iconfonts 时覆盖宿主配置。
@@ -2248,6 +2252,10 @@ export class Meta2d extends HTMLElement {
 
   // 设置编辑器配置
   setOptions(o: Options) {
+    if (this.editingAnchor && o.anchorMode != null) {
+      this.anchorHoverModeBeforeEdit = o.anchorMode & AnchorMode.Hover;
+      o = { ...o, anchorMode: AnchorMode.Hover };
+    }
     // 只有实际切换才拥有基础光标；局部配置和同值回声保留当前命中的反馈。
     const modeChanged = o.mode !== undefined && o.mode !== this.options.mode;
     const anchorModeChanged = o.anchorMode != null && o.anchorMode !== this.options.anchorMode;
@@ -2290,6 +2298,11 @@ export class Meta2d extends HTMLElement {
     });
 
     this.clearUnavailableTransformPick();
+    if (anchorModeChanged && this.options.anchorMode === AnchorMode.Hidden && this.hoverType === HoverType.NodeAnchor) {
+      this.hoverAnchor = undefined;
+      this.hoverType = HoverType.None;
+      this.hoverWorker.postMessage({ action: WorkerMessage.PickAnchor, editingAnchor: null });
+    }
     // 初次连接也要投影宿主预置的完整配置，初始化资格取自画布生命周期。
     if (anchorModeChanged || modeChanged || !this.initialized) {
       if (this.options.anchorMode & AnchorMode.Drawline) {
@@ -2297,9 +2310,14 @@ export class Meta2d extends HTMLElement {
       } else if (this.options.anchorMode & AnchorMode.Pencil) {
         this.topElement.style.cursor = `url('pencil.svg') 4 20, pointer`;
       } else {
-        this.topElement.style.cursor = `default`;
+        this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
       }
     }
+  }
+
+  /** 读取图纸的普通悬停位，忽略绘图和锚点编辑的临时显示。 */
+  get anchorHoverMode() {
+    return this.editingAnchor ? this.anchorHoverModeBeforeEdit : (this.options.anchorMode ?? AnchorMode.Hidden) & AnchorMode.Hover;
   }
 
   toggleAnchorEdit(enabled = !this.editingAnchor) {
@@ -2308,13 +2326,15 @@ export class Meta2d extends HTMLElement {
     }
 
     if (enabled) {
+      this.anchorHoverModeBeforeEdit = this.anchorHoverMode;
       this.editingAnchor = true;
-      this.setOptions({ anchorMode: AnchorMode.Hover });
+      this.setOptions({ anchorMode: this.anchorHoverModeBeforeEdit });
       this.topElement.style.cursor = 'pointer';
     } else {
       this.editingAnchor = false;
       this.hoverLinePoint = undefined;
-      this.setOptions({ anchorMode: AnchorMode.Hidden });
+      this.setOptions({ anchorMode: this.anchorHoverModeBeforeEdit });
+      this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
     }
 
     this.hoverWorker.postMessage({
@@ -5256,6 +5276,7 @@ export class Meta2d extends HTMLElement {
 
   // Web组件函数
   connectedCallback() {
+    if (this.destroyed) return;
     ++this.connectionId;
     window.addEventListener('blur', this.cancelRuntimePointer);
     themeManager.ensureStyle(this);
@@ -5296,11 +5317,17 @@ export class Meta2d extends HTMLElement {
     // appendChild 调整 DOM 图元层级时会同步断开并重连子画布；等本轮移动结束再决定是否销毁 Worker。
     queueMicrotask(() => {
       if (this.isConnected || connectionId !== this.connectionId) return;
-      this.dispose();
+      cancelRuntimePointerEvents.call(this);
+      if (this.disposeOnDisconnect) this.destroy();
     });
   }
 
-  private dispose() {
+  /** 释放当前实例的线程与监听；缓存宿主在最终退出时调用，重复调用不会再次发送退出消息。 */
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    window.removeEventListener('blur', this.cancelRuntimePointer);
+    this.clearWindowResize();
     cancelRuntimePointerEvents.call(this);
     this.drawingSession++;
     this.removeLocaleListener?.();
@@ -5318,10 +5345,10 @@ export class Meta2d extends HTMLElement {
     this.tooltip?.destroy();
     this.tooltip = undefined;
     this.toPngCallbacks.clear();
-    this.renderWorker.postMessage({ action: WorkerMessage.Destory });
-    this.calcWorker.postMessage({ action: WorkerMessage.Destory });
-    this.hoverWorker.postMessage({ action: WorkerMessage.Destory });
-    this.utilityWorker.postMessage({ action: WorkerMessage.Destory });
+    this.renderWorker?.postMessage({ action: WorkerMessage.Destory });
+    this.calcWorker?.postMessage({ action: WorkerMessage.Destory });
+    this.hoverWorker?.postMessage({ action: WorkerMessage.Destory });
+    this.utilityWorker?.postMessage({ action: WorkerMessage.Destory });
 
     clearTimeout(this.queueTimer);
     this.queueTimer = undefined;

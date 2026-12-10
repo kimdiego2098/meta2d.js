@@ -2,6 +2,7 @@ import { WorkerMessage, AlignType, AnchorMode, FitViewOrigin, Mode, InteractionM
 import { KeyEventPen } from './const/keyEvent';
 import { Meta2d } from './meta2d';
 import { scaleCanvas, resizePens } from './meta2d-mouse';
+import { getHoverCursor } from './meta2d-message';
 import {
   getBlock,
   HandleType,
@@ -239,11 +240,8 @@ function g(this: Meta2d, e: KeyboardEvent) {
 
 function e(this: Meta2d, e: KeyboardEvent) {
   if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.repeat) {
-    if (this.options.anchorMode !== AnchorMode.Hover) {
-      this.setOptions({ anchorMode: AnchorMode.Hover });
-    } else {
-      this.setOptions({ anchorMode: AnchorMode.Hidden });
-    }
+    const transientMode = (this.options.anchorMode ?? AnchorMode.Hidden) & (AnchorMode.Drawline | AnchorMode.Pencil);
+    this.setOptions({ anchorMode: transientMode | (this.anchorHoverMode ^ AnchorMode.Hover) });
   }
 }
 
@@ -471,7 +469,6 @@ function exitDrawlineMode(this: Meta2d) {
   anchorMode &= ~AnchorMode.Pencil;
   this.setOptions({ anchorMode });
   restoreDrawModeLineType.call(this);
-  this.topElement.style.cursor = `default`;
 
   this.hoverWorker.postMessage({ action: WorkerMessage.ActiveAnchor });
   this.calcWorker.postMessage({ action: WorkerMessage.ActiveAnchor });
@@ -539,7 +536,7 @@ function esc(this: Meta2d, e: KeyboardEvent) {
 
   this.draggingAnchor = undefined;
 
-  this.topElement.style.cursor = `default`;
+  this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
 
   setTimeout(() => {
     this.dragStart = undefined;

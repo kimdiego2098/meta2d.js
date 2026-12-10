@@ -145,6 +145,8 @@ export interface Pen extends Rect {
   image?: string;
   imageRatio?: boolean;
   imageRadius?: number; //图片圆角
+  /** 静态图片的 CSS 滤镜，仅作用于图片自身的绘制范围。 */
+  filter?: string;
   crossOrigin?: string; // 跨域图片加载时的crossOrigin属性值
 
   icon?: string;

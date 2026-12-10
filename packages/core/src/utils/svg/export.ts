@@ -238,13 +238,25 @@ function clipRoundRect(ctx: CanvasRenderingContext2D, rect: Rect, radius: number
   ctx.clip();
 }
 
-function renderImage(ctx: CanvasRenderingContext2D, pen: Pen, image: CanvasImageSource) {
+function renderImage(ctx: SvgContext, pen: Pen, image: CanvasImageSource) {
   const rect = calcImageRect(pen, image);
   ctx.save();
+  // SVG 转换器不消费 Canvas filter；外层裁剪与内层图片组保留相同的效果边界。
+  const filtered = pen.type === 'image' && pen.filter;
+  if (filtered) {
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.width, rect.height);
+    ctx.clip();
+  }
   if (pen.imageRadius) {
     clipRoundRect(ctx, rect, pen.imageRadius);
   }
+  ctx.save();
+  if (filtered) {
+    ctx.__currentElement.style.filter = pen.filter;
+  }
   ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
+  ctx.restore();
   ctx.restore();
 }
 

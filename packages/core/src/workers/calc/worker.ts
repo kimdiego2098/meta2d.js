@@ -1,4 +1,4 @@
-import { WorkerMessage } from '../../types';
+import { AnchorMode, WorkerMessage } from '../../types';
 import type { PickRequestMessage, PickResultMessage, PointerPickDoneMessage } from '../../types';
 import { penDefines } from '../../diagrams';
 import { fillDefaultAnchors } from '../../diagrams/base';
@@ -274,6 +274,12 @@ function onOption(e: MessageEvent) {
   const next = e.data.options;
   if (next && ['disableSize', 'disableRotate', 'anchorMode', 'mode'].some((key) => key in next && next[key] !== options[key])) {
     clearTransformPick();
+  }
+  // 隐藏节点锚点后清除拾取去重值，重新显示时同一个锚点也需要发回。
+  if (next?.anchorMode === AnchorMode.Hidden && options.anchorMode !== AnchorMode.Hidden &&
+      _anchor && penMap.get(hoverId)?.category !== PenCategory.Line) {
+    _anchor = undefined;
+    _cp = undefined;
   }
   Object.assign(options, e.data.options);
   probe.setEnabled(options.perfProbe);

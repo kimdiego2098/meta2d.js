@@ -560,7 +560,7 @@ function onPointerPickDone(this: Meta2d, e: MessageEvent<PointerPickDoneMessage>
 }
 
 /** 主体和控制点退出共用基础光标，禁用状态优先于编辑或交互资格。 */
-function getHoverCursor(pen: Pen | undefined, mode: Mode) {
+export function getHoverCursor(pen: Pen | undefined, mode: Mode) {
   if (!pen) return 'default';
   if (pen.disabled === true) return 'not-allowed';
   return mode === Mode.Edit || pen.interactive ? 'pointer' : 'default';
@@ -650,6 +650,8 @@ function onPick(this: Meta2d, e: MessageEvent<PickResultMessage>) {
 }
 
 function onPickAnchor(this: Meta2d, e: MessageEvent) {
+  // 隐藏节点锚点时，已经在途的结果失去启动新连线的资格。
+  if (e.data.anchor && e.data.hover?.category !== PenCategory.Line && !this.options.anchorMode) return;
   if ('topId' in e.data) {
     this.hoverTopId = e.data.topId;
   }
