@@ -5335,7 +5335,7 @@ export class Meta2d extends HTMLElement {
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.resizeFrame && cancelAnimationFrame(this.resizeFrame);
-    this.pickFrame && cancelAnimationFrame(this.pickFrame);
+    if (this.pickFrame !== undefined) cancelAnimationFrame(this.pickFrame);
     this.translateFrame && cancelAnimationFrame(this.translateFrame);
     this.hoverMoveFrame && cancelAnimationFrame(this.hoverMoveFrame);
     this.map?.destroy();

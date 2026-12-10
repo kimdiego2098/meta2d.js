@@ -37,7 +37,7 @@ import { DragAnchorType } from './workers/hover/const';
 import { dispatchEvent } from './meta2d-event';
 import { applyCollaboratePatch, onCollaborateCallback } from './workers/utility/collaborate';
 import { probe } from './perf/probe';
-import { resolveRuntimePointerPick } from './meta2d-mouse';
+import { requestPick, resolveRuntimePointerPick } from './meta2d-mouse';
 
 const SVG_MAX_SIDE = 8192;
 
@@ -1010,6 +1010,10 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     if (this.options.anchorMode < AnchorMode.Drawline) this.topElement.style.cursor = 'default';
     this.hoverWorker.postMessage({ action: WorkerMessage.Hover, pen: undefined });
     this.renderWorker.postMessage({ action: WorkerMessage.Hover });
+    // 几何变化使旧命中失效；静止指针按当前视口换算后重新拾取，仍复用按帧合并。
+    if (this.lastMove && !this.mousedown) {
+      requestPick.call(this, this.lastMove);
+    }
   }
   if (e.data.add) {
     for (const pen of e.data.add) {

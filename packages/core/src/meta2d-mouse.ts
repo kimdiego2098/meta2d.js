@@ -1083,7 +1083,7 @@ export function handleDblclick(this: Meta2d, e: MouseEvent) {
  * `preventDefault()` 要在真实事件上调用，状态机迁移不能乱序，`e.movementX/movementY`
  * 是逐事件增量、丢事件就会丢位移。
  */
-function requestPick(this: Meta2d, e: MouseEvent): void {
+export function requestPick(this: Meta2d, e: Pick<MouseEvent, 'offsetX' | 'offsetY'>): void {
   const { x, y } = this.data;
   const scale = this.data.scale || 1;
   this.pendingPick = { x: (e.offsetX - x) / scale, y: (e.offsetY - y) / scale };
@@ -1092,7 +1092,7 @@ function requestPick(this: Meta2d, e: MouseEvent): void {
     flushPick.call(this);
     return;
   }
-  if (this.pickFrame) {
+  if (this.pickFrame !== undefined) {
     return;
   }
   this.pickFrame = requestAnimationFrame(() => {
@@ -1693,6 +1693,12 @@ function handleAddCachesClick(this: Meta2d, point: Point): void {
 export function handleMouseLeave(this: Meta2d, e: MouseEvent): void {
   // 移出后从同一像素移回来，第一个 mousemove 不能被当成重复事件跳过（见 handleMouseMove）
   this.lastMove = undefined;
+  // 离场后的待执行拾取已失去指针归属，取消帧并释放坐标；帧编号零同样有效。
+  this.pendingPick = undefined;
+  if (this.pickFrame !== undefined) {
+    cancelAnimationFrame(this.pickFrame);
+    this.pickFrame = undefined;
+  }
 }
 
 export function handleWheel(this: Meta2d, e: WheelEvent): void {
