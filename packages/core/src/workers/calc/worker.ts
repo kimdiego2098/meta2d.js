@@ -588,7 +588,8 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
   }
 
   if (sizePoint) {
-    if (!_sizePoint || sizePoint.x !== _sizePoint.x || sizePoint.y !== _sizePoint.y) {
+    // 明确输入会先清理主体悬停，控制点也必须补齐，不能沿用普通移动的去重结果。
+    if (isPointerRequest || !_sizePoint || sizePoint.x !== _sizePoint.x || sizePoint.y !== _sizePoint.y) {
       _sizePoint = sizePoint;
       self.postMessage({
         action: WorkerMessage.PickSize,
@@ -604,7 +605,7 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
   }
 
   if (rotatePoint) {
-    if (!_rotatePoint || rotatePoint.x !== _rotatePoint.x || rotatePoint.y !== _rotatePoint.y) {
+    if (isPointerRequest || !_rotatePoint || rotatePoint.x !== _rotatePoint.x || rotatePoint.y !== _rotatePoint.y) {
       _rotatePoint = rotatePoint;
       self.postMessage({
         action: WorkerMessage.PickRotate,

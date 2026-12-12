@@ -15,6 +15,7 @@ import {
   translateTextCache,
   transformTextRender,
   getMirrorPoint,
+  getPenAnchorPosition,
   getDirection,
   PenCategory,
   getLineSegmentsLength,
@@ -614,26 +615,10 @@ function onDrawingLine(e: MessageEvent) {
     e.data.point.connectedPen = hover.id;
     e.data.point.connectedAnchor = hoverAnchor.id;
 
-    let x = hoverAnchor.x;
-    let y = hoverAnchor.y;
-    // 锚点持久化的是翻转前坐标，绘制连线端点前需要还原到实际画布位置。
-    if (hover.flipX) {
-      x = hover.x + hover.ex - x;
-    }
-    if (hover.flipY) {
-      y = hover.y + hover.ey - y;
-    }
-    if (hover.rotate) {
-      const a = (hover.rotate * Math.PI) / 180;
-      const dx = x - hover.pivot.x;
-      const dy = y - hover.pivot.y;
-      const sin = Math.sin(a);
-      const cos = Math.cos(a);
-      x = dx * cos - dy * sin + hover.pivot.x;
-      y = dx * sin + dy * cos + hover.pivot.y;
-    }
-    e.data.point.x = Math.round(x);
-    e.data.point.y = Math.round(y);
+    // 已连接端点保留真实锚点精度，与节点变换和提交几何共用同一坐标投影。
+    const { x, y } = getPenAnchorPosition(hover, hoverAnchor);
+    e.data.point.x = x;
+    e.data.point.y = y;
     if (e.data.lineType === 'curve') {
       e.data.point.cp2 = getMirrorPoint(
         {
@@ -1041,6 +1026,8 @@ function onDragLineAnchor(e: MessageEvent) {
     drawingLine = undefined;
     lineTexts = undefined;
     dragLine = undefined;
+    // 拖动方向只归属本次手势，下一条新线需要保留自己的绘制点和提交语义。
+    dragAnchorType = undefined;
     lastDragLineAnchorShift = undefined;
     dragAnchorLockPos = undefined;
     draggingAnchor = undefined;
@@ -1100,6 +1087,8 @@ function onDragLineAnchorCp1(e: MessageEvent) {
 
     drawingLine = undefined;
     lineTexts = undefined;
+    // 控制柄编辑也会初始化拖动方向，完成后统一结束其归属。
+    dragAnchorType = undefined;
   }
 
   render();
@@ -1152,6 +1141,8 @@ function onDragLineAnchorCp2(e: MessageEvent) {
 
     drawingLine = undefined;
     lineTexts = undefined;
+    // 控制柄编辑也会初始化拖动方向，完成后统一结束其归属。
+    dragAnchorType = undefined;
   }
 
   render();

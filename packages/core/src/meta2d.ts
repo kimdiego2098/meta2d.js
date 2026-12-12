@@ -4505,6 +4505,8 @@ export class Meta2d extends HTMLElement {
     e.preventDefault();
     // e.stopPropagation();
 
+    // Esc先撤销尚未确认的触摸，随后由既有按键处理器回滚当前编辑交互。
+    if (e.key === 'Escape') cancelRuntimePointerEvents.call(this, false);
     this.keydownFns[e.key] && this.keydownFns[e.key].call(this, e);
   };
 

@@ -30,6 +30,7 @@ import {
   Rect,
   getAllChildren,
   updateConnectedLine,
+  updateLineTextPosition,
 } from './models';
 import { s8, setter } from './utils';
 import { fetchImage } from './workers/utility/image';
@@ -866,7 +867,8 @@ function onActive(this: Meta2d, e: MessageEvent) {
     });
   }
 
-  this.interactionStateMachine.state = InteractionMode.None;
+  // 选中几何可能晚于首个移动回传；按下仍有效时，回声只能细化边界，不能终止正在进行的拖动。
+  if (!this.mousedown) this.interactionStateMachine.state = InteractionMode.None;
 
   if (e.data.boundary && !e.data.update) {
     if (this.options.mode === Mode.Run) {
@@ -1295,6 +1297,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
   // 重接目标保存在 drawingLineTo，拖首端时也一样；先只更新消息草稿，让业务校验看到最终连接。
   if (line.id && isDragEndpoint) {
     resolveReconnectTarget.call(this, line, dragAnchorType);
+    // 旧悬停仍可能指向本线；有效节点已在上一步解析，其余自引用按自由端参加原有准入。
+    if (this.drawingLineTo?.penId === line.id) this.drawingLineTo = undefined;
     const endpoint = dragAnchorType === DragAnchorType.From ? line.anchors?.[0] : line.anchors?.at(-1);
     if (endpoint) {
       delete endpoint.connectedPen;
@@ -1368,6 +1372,11 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
   const beforeChangedPens = new Map<string, Pen>();
   const isNewLine = !line.id;
 
+  if (isNewLine && line.type === 'mind' || isDragEndpoint && (line.type === 'mind' || nextEndpoint?.connectedPen && nextEndpoint.connectedAnchor)) {
+    // 候选连接通过校验后按节点更新线体，补丁和历史快照必须包含最终的锚点与控制柄。
+    updateConnectedLine(line, this.penMap);
+  }
+
   /**
    * 根据稳定 ID 从 penMap 获取真实对象并建立连接关系。
    * 使用 Map 合并同一图元的快照，支持起终点落在同一图元上的自环连线。
@@ -1430,6 +1439,8 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
       for (const textPen of e.data.texts) {
         const p = this.penMap.get(textPen.id);
         p && beforeUpdate.push(patchClone(p, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
+        // 提交几何可能已贴合锚点或重新路由，附属文字必须按最终路径定位。
+        updateLineTextPosition(line, textPen);
         update.push(patchClone(textPen, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
       }
     }
@@ -1448,11 +1459,6 @@ async function onDrawingLine(this: Meta2d, e: MessageEvent) {
     update = [...changedPens.values()];
 
     line.index = this.penMap.size;
-  }
-
-  // 连接关系落地后再按节点方向生成 mind 控制柄；其他连线沿用 Worker 返回的几何。
-  if (line.type === 'mind') {
-    updateConnectedLine(line, this.penMap);
   }
 
   // reconnectLine 可能在 Hover Worker 计算边界后再次改变端点，必须按最终锚点重算。

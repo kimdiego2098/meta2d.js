@@ -44,7 +44,7 @@ import {
 import { fileToBase64, s8, uploadFile } from './utils';
 import { DragAnchorType } from './workers/hover/const';
 
-/** 运行输入冻结原始坐标与视口，下一事件只能接在本次拾取确认之后。 */
+/** 明确输入冻结原始坐标与视口，下一事件只能接在本次拾取确认之后。 */
 interface RuntimePointerInput {
   event: MouseEvent;
   handler: (this: Meta2d, event: MouseEvent) => void;
@@ -57,6 +57,8 @@ interface RuntimePointerInput {
 
 /** 链式队列按事件顺序消费，连续输入不复制整队列或丢失移动增量。 */
 interface RuntimePointerQueue {
+  /** 运行输入与编辑触摸各自绑定开始时的模式，模式往返不能恢复旧手势。 */
+  mode: Mode;
   first?: RuntimePointerInput;
   last?: RuntimePointerInput;
   current?: RuntimePointerInput;
@@ -84,8 +86,14 @@ function captureRuntimePointer(e: MouseEvent): MouseEvent {
 }
 
 /** 文档、连接或原生手势已退出时释放等待输入，迟到回执不得再触发图元行为。 */
-export function cancelRuntimePointerEvents(this: Meta2d): void {
+export function cancelRuntimePointerEvents(this: Meta2d, cancelInteraction = true): void {
+  const state = runtimePointers.get(this);
   runtimePointers.delete(this);
+  // 编辑触摸复用已有Esc回滚；键盘入口自己执行回滚时只撤销等待队列。
+  if (state?.mode === Mode.Edit || this.options.mode === Mode.Edit && this.startTouches?.length) {
+    if (cancelInteraction && this.mousedown) this.keydownFns.Escape.call(this, new KeyboardEvent('keydown', { key: 'Escape' }));
+    resetTouchGesture.call(this);
+  }
   // 已确认按下后等待队列可能已耗尽，运行手势仍须在原生取消时撤销。
   if (this.options.mode === Mode.Run) this.mousedown = undefined;
 }
@@ -101,17 +109,22 @@ function replayRuntimePointer(this: Meta2d, state: RuntimePointerQueue, input: R
 function drainRuntimePointers(this: Meta2d, state: RuntimePointerQueue): void {
   while (runtimePointers.get(this) === state && !state.requestId && !state.replaying) {
     const input = state.first;
-    if (!input) { runtimePointers.delete(this); return; }
+    if (!input) {
+      // 触摸没有独立的悬停阶段，保留已确认按下的归属，直到释放或取消。
+      if (state.mode !== Mode.Edit || !this.mousedown) runtimePointers.delete(this);
+      return;
+    }
     state.first = input.next;
     if (!state.first) state.last = undefined;
     input.next = undefined;
-    if (this.options.mode !== Mode.Run || !this.isConnected) { cancelRuntimePointerEvents.call(this); return; }
+    if (this.options.mode !== state.mode || !this.isConnected) { cancelRuntimePointerEvents.call(this); return; }
     if (input.pick) {
       state.current = input;
       state.requestId = ++runtimePointerRequestId;
       // 冲刷较早悬停后再发本次位置；calc按同一消息通道确认，不在主线程重新遍历画布。
       flushPick.call(this);
-      try { this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: input.x, y: input.y, pointerRequestId: state.requestId } satisfies PickRequestMessage); }
+      this.pendingPick = { x: input.x, y: input.y };
+      try { flushPick.call(this, state.requestId); }
       catch (error) { cancelRuntimePointerEvents.call(this); throw error; }
       return;
     }
@@ -119,16 +132,17 @@ function drainRuntimePointers(this: Meta2d, state: RuntimePointerQueue): void {
   }
 }
 
-/** 明确运行输入不能消费旧hover；等待中的移动按原顺序保留，中键视口手势沿原路径处理。 */
-export function deferRuntimePointer(this: Meta2d, e: MouseEvent, handler: RuntimePointerInput['handler'], pick = true): boolean {
+/** 运行输入和编辑触摸等待真实拾取，普通编辑鼠标及中键视口手势沿原路径处理。 */
+export function deferRuntimePointer(this: Meta2d, e: MouseEvent, handler: RuntimePointerInput['handler'], pick = true, editorTouch = false): boolean {
   const existing = runtimePointers.get(this);
-  if (this.options.mode !== Mode.Run || existing?.replaying || (!existing && (!pick || e.button === 1))) return false;
+  const eligible = this.options.mode === Mode.Run || this.options.mode === Mode.Edit && (editorTouch || existing?.mode === Mode.Edit);
+  if (!eligible || existing?.replaying || (!existing && (!pick || e.button === 1))) return false;
   e.preventDefault();
   const scale = this.data.scale || 1;
   const input: RuntimePointerInput = { event: captureRuntimePointer(e), handler, pick: pick && e.button !== 1,
     x: (e.offsetX - this.data.x) / scale, y: (e.offsetY - this.data.y) / scale,
     view: { x: this.data.x, y: this.data.y, scale: this.data.scale } };
-  const state: RuntimePointerQueue = existing || { replaying: false };
+  const state: RuntimePointerQueue = existing || { replaying: false, mode: this.options.mode };
   if (state.last) state.last.next = input;
   else state.first = input;
   state.last = input;
@@ -141,7 +155,7 @@ export function deferRuntimePointer(this: Meta2d, e: MouseEvent, handler: Runtim
 export function resolveRuntimePointerPick(this: Meta2d, requestId: number): void {
   const state = runtimePointers.get(this), input = state?.current;
   if (!state || !input || state.requestId !== requestId) return;
-  if (this.options.mode !== Mode.Run || !this.isConnected || input.view.x !== this.data.x || input.view.y !== this.data.y || input.view.scale !== this.data.scale) {
+  if (this.options.mode !== state.mode || !this.isConnected || input.view.x !== this.data.x || input.view.y !== this.data.y || input.view.scale !== this.data.scale) {
     cancelRuntimePointerEvents.call(this);
     return;
   }
@@ -1109,7 +1123,7 @@ export function requestPick(this: Meta2d, e: Pick<MouseEvent, 'offsetX' | 'offse
  * 「边移动边点击」时按下所用的 hover 就会比原来更旧一帧。按下时先冲刷，
  * 即可保证提交时机不晚于合并之前。
  */
-function flushPick(this: Meta2d): void {
+function flushPick(this: Meta2d, pointerRequestId?: number): void {
   const pos = this.pendingPick;
   this.pendingPick = undefined;
   // 帧回调可能落在 disconnectedCallback 之后
@@ -1127,7 +1141,7 @@ function flushPick(this: Meta2d): void {
           ? this.drawingLineDragFrom
           : undefined
     : undefined;
-  this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom } satisfies PickRequestMessage);
+  this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom, pointerRequestId } satisfies PickRequestMessage);
 }
 
 /**
@@ -1224,7 +1238,8 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
   }
 
   // 处理 hoverType
-  const hoverType = this.mousedown?.transformType ?? this.hoverType;
+  // 变换只归按下时确认的控制点，迟到悬停或松手位置不能为普通拖动补开缩放/旋转。
+  const hoverType = this.mousedown?.transformType;
   if (hoverType && this.mousedown && e.buttons !== 0) {
     // 第六十七轮：按帧合并。实测多选 50+ 缩放 / 旋转：这一步每次 6.5ms（p95 9.5ms）、5 秒 4027 次 = 26.3s 的活
     // ⇒ 主线程超额 5 倍，Patch 发出前就排了 ~19s（main:patch:age）——「框跟得上、图元慢半拍」的真正来源。
@@ -1539,7 +1554,7 @@ export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
       if (this.mousedown && (point.x !== this.mousedown.x || point.y !== this.mousedown.y)) {
         this.modeDoneFns[this.interactionStateMachine.state] &&
           this.modeDoneFns[this.interactionStateMachine.state].call(this, point);
-        this.hoverTypeHandler.onMouseUp(this.mousedown.transformType ?? this.hoverType, this, point, e);
+        this.hoverTypeHandler.onMouseUp(this.mousedown.transformType, this, point, e);
       }
       // 仅当不是 None 状态时才转换
       if (this.interactionStateMachine.state !== InteractionMode.None) {
@@ -2519,23 +2534,20 @@ export function calcWheelOffset(this: Meta2d, e: WheelEvent): number {
 /**
  * 将触摸事件转换为鼠标事件对象
  */
-function touchToMouseEvent(touch: Touch, clientRect: DOMRect, button: number = 0): any {
-  return {
-    offsetX: touch.pageX - clientRect.x,
-    offsetY: touch.pageY - clientRect.y,
+function touchToMouseEvent(touch: Touch, clientRect: DOMRect, type: 'mousedown' | 'mousemove' | 'mouseup', button = 0, previous?: Touch): MouseEvent {
+  const event = new MouseEvent(type, {
     clientX: touch.clientX,
     clientY: touch.clientY,
-    pageX: touch.pageX,
-    pageY: touch.pageY,
-    ctrlKey: false,
-    shiftKey: false,
-    altKey: false,
-    metaKey: false,
     button,
-    buttons: button === 0 ? 1 : 2,
-    preventDefault: () => {},
-    stopPropagation: () => {},
-  };
+    buttons: type === 'mouseup' ? 0 : button === 0 ? 1 : 2,
+    bubbles: true, composed: true, cancelable: true,
+  });
+  Object.defineProperties(event, {
+    offsetX: { value: touch.clientX - clientRect.x }, offsetY: { value: touch.clientY - clientRect.y },
+    movementX: { value: previous ? touch.clientX - previous.clientX : 0 },
+    movementY: { value: previous ? touch.clientY - previous.clientY : 0 }, target: { value: touch.target },
+  });
+  return event;
 }
 
 export function handleTouchstart(this: Meta2d, e: TouchEvent) {
@@ -2550,12 +2562,14 @@ export function handleTouchstart(this: Meta2d, e: TouchEvent) {
 
   if (len === 1) {
     // 单指触摸 = 鼠标左键
-    const mouseEvent = touchToMouseEvent(e.touches[0], this.clientRect, 0);
-    // 先触发 move 更新 hover 状态，再触发 down
+    this.startTouches = e.touches;
+    const mouseEvent = touchToMouseEvent(e.touches[0], this.clientRect, 'mousedown');
+    // 移动先保存当前位置；按下必须等calc确认，而不是立即消费上一处悬停。
     handleMouseMove.call(this, mouseEvent);
-    handleMouseDown.call(this, mouseEvent);
+    if (!deferRuntimePointer.call(this, mouseEvent, handleMouseDown, true, true)) handleMouseDown.call(this, mouseEvent);
   } else if (len === 2) {
     // 双指触摸 = 手势或右键
+    cancelRuntimePointerEvents.call(this);
     this.twoFingerTouchStart = performance.now();
     this.initTouchDis = Math.hypot(e.touches[0].pageX - e.touches[1].pageX, e.touches[0].pageY - e.touches[1].pageY);
     this.initScale = this.data.scale;
@@ -2579,7 +2593,8 @@ export function handleTouchmove(this: Meta2d, event: TouchEvent) {
 
   if (len === 1) {
     // 单指移动 = 鼠标移动
-    const mouseEvent = touchToMouseEvent(event.touches[0], this.clientRect, 0);
+    const mouseEvent = touchToMouseEvent(event.touches[0], this.clientRect, 'mousemove', 0, this.startTouches?.[0]);
+    this.startTouches = event.touches;
     handleMouseMove.call(this, mouseEvent);
   } else if (len === 2 && this.startTouches?.length === 2) {
     // 双指移动 = 缩放/平移手势
@@ -2654,12 +2669,6 @@ export function handleTouchend(this: Meta2d, event: TouchEvent) {
   event.preventDefault();
   event.stopPropagation();
 
-  // 初始化状态机
-  if (!(this as any).interactionStateMachine) {
-    (this as any).interactionStateMachine = new InteractionStateMachine();
-  }
-  const stateMachine = (this as any).interactionStateMachine as InteractionStateMachine;
-
   const len = event.touches.length;
 
   if (len === 0) {
@@ -2667,39 +2676,31 @@ export function handleTouchend(this: Meta2d, event: TouchEvent) {
     if (this.startTouches?.length === 2 && !this.twoFingerMoved) {
       // 双指点击（没有移动）= 右键菜单
       const touch = event.changedTouches[0];
-      const mouseEvent = touchToMouseEvent(touch, this.clientRect, 2);
-      handleMouseDown.call(this, mouseEvent);
-      handleMouseUp.call(this, mouseEvent);
+      const mouseEvent = touchToMouseEvent(touch, this.clientRect, 'mousedown', 2);
+      if (!deferRuntimePointer.call(this, mouseEvent, handleMouseDown, true, true)) handleMouseDown.call(this, mouseEvent);
+      handleMouseUp.call(this, touchToMouseEvent(touch, this.clientRect, 'mouseup', 2));
     } else if (!this.startTouches || this.startTouches.length === 1) {
       // 单指操作结束
-      const mouseEvent = touchToMouseEvent(event.changedTouches[0], this.clientRect, 0);
+      const mouseEvent = touchToMouseEvent(event.changedTouches[0], this.clientRect, 'mouseup');
       handleMouseUp.call(this, mouseEvent);
     }
 
-    // 清理触摸状态
-    this.touchCenter = undefined;
-    this.startTouches = undefined;
-    this.lastOffsetX = undefined;
-    this.lastOffsetY = undefined;
-    this.twoFingerTouchStart = undefined;
-    this.twoFingerMoved = false;
-
-    // 重置手势状态（仅当处于手势状态时）
-    if (stateMachine.isTouchGesture()) {
-      stateMachine.transition(InteractionMode.None);
-    }
+    resetTouchGesture.call(this);
   } else if (len === 1 && this.startTouches?.length === 2) {
     // 双指变单指，重置手势状态
-    this.touchCenter = undefined;
-    this.startTouches = undefined;
-    this.lastOffsetX = undefined;
-    this.lastOffsetY = undefined;
-    this.twoFingerMoved = false;
-
-    if (stateMachine.isTouchGesture()) {
-      stateMachine.transition(InteractionMode.None);
-    }
+    resetTouchGesture.call(this);
   }
+}
+
+/** 触摸结束、取消或切换指数组合时统一交还手势状态，保留未结束的画线等编辑模式。 */
+function resetTouchGesture(this: Meta2d): void {
+  this.touchCenter = undefined;
+  this.startTouches = undefined;
+  this.lastOffsetX = undefined;
+  this.lastOffsetY = undefined;
+  this.twoFingerTouchStart = undefined;
+  this.twoFingerMoved = false;
+  if (this.interactionStateMachine.isTouchGesture()) this.interactionStateMachine.transition(InteractionMode.None);
 }
 
 function getComponentRoot(pens: Pen[]): Pen | undefined {
