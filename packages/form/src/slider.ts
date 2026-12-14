@@ -49,15 +49,22 @@ function bounds(pen: SliderPen) {
   return { min: Number(pen.min ?? 0), max: Number(pen.max ?? 100) };
 }
 
+/** 以十进制小数位数表示刻度精度，兼容 1e-7 等科学记数法。 */
+function decimalPlaces(value: number) {
+  const [mantissa, exponent] = String(value).split('e');
+  return Math.max(0, (mantissa.split('.')[1] || '').length - Number(exponent || 0));
+}
+
 /** 按最小值、最大值、步长规范化单个值。 */
 function normalizeOne(pen: SliderPen, value: number) {
   const { min, max } = bounds(pen);
   let v = Number.isFinite(value) ? value : min;
   const step = Number(pen.step) > 0 ? Number(pen.step) : 0;
   if (step) {
-    // 以最小值为起点对齐步长，toFixed 消除浮点误差
-    const decimals = (String(step).split('.')[1] || '').length;
-    v = Number((min + Math.round((v - min) / step) * step).toFixed(decimals));
+    // 最小值也可能包含小数，不能按整数步长截掉刻度起点的小数部分。
+    const decimals = Math.max(decimalPlaces(min), decimalPlaces(step));
+    v = min + Math.round((v - min) / step) * step;
+    if (decimals <= 100) v = Number(v.toFixed(decimals));
   } else {
     // 未设置步长时保持原有行为：保留两位小数
     v = Math.round(v * 100) / 100;
