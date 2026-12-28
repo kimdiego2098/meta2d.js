@@ -16,6 +16,8 @@ export type ValueOptions = {
   preventEvent?: boolean; // 是否阻止触发数据变化时对应的事件。监听数据变化的事件脚本中应通过条件或设置此参数避免死循环调用
   mode?: Mode; // 是否编辑模式。同时也会立即重绘，防止记录数据混杂其他缓存队列数据
   record?: boolean; // 是否记录编辑日志logAction或录制数据变化，以便数据回放
+  /** 仅非录制的即时静默更新可共享本次整体替换的顶层数组。调用方及图元钩子须保证发布后不再改写数组或其成员。 */
+  immutableArrays?: readonly string[];
 };
 
 export type Dropdown = string | IValue;

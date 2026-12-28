@@ -234,6 +234,26 @@ function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
   return item;
 }
 
+/** 同一数组同时出现在图元和临时赋值中。只借用明确声明不可变的新数组，其余配置和旧字段始终独立复制。 */
+function cloneValueUpdate(pen: Pen, immutableArrays: readonly string[]): Pen {
+  const value = pen.__val as IValue;
+  const keys = immutableArrays.filter((key) => Object.hasOwn(value, key) && Array.isArray(value[key]) && pen[key] === value[key]);
+  if (!keys.length) return structuredClone(pen);
+
+  // 在浅副本上摘除两处引用，避免克隆时遍历全部采样点，原图元对同步调用方始终完整。
+  const input = { ...pen, __val: { ...value } };
+  for (const key of keys) {
+    delete input[key];
+    delete input.__val[key];
+  }
+  const copy: Pen = structuredClone(input);
+  for (const key of keys) {
+    copy[key] = value[key];
+    copy.__val[key] = value[key];
+  }
+  return copy;
+}
+
 /** 插件图元的 beforeUpdate / afterUpdate、DOM 图元的 setElementStyle 一直按整图元快照工作 ⇒ 不走差量 */
 function canPartialPatch(pen: Pen) {
   return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
@@ -3088,7 +3108,10 @@ export class Meta2d extends HTMLElement {
 
     const beforeUpdate: Pen[] = [];
     const update: Pen[] = [];
-    this.valsToPens(patchVals, beforeUpdate, update);
+    // 编辑、事件和录制都可能保留独立快照，只有显式的静默显示提交才借用数据。
+    const immutableArrays = this.options.mode === Mode.Run && !this.record && !options.mode && options.record === false && preventEvent
+      ? options.immutableArrays : undefined;
+    this.valsToPens(patchVals, beforeUpdate, update, undefined, immutableArrays);
 
     if (!beforeUpdate.length) {
       return;
@@ -3248,6 +3271,7 @@ export class Meta2d extends HTMLElement {
     beforePens: Pen[],
     updatePens: Pen[],
     partial?: { beforeUpdate: Pen[]; update: Pen[] },
+    immutableArrays?: readonly string[],
   ) {
     let oldPenMap: Map<Pen, IValue> = new Map();
     const preventEventByPen = new Map<Pen, boolean>();
@@ -3610,7 +3634,7 @@ export class Meta2d extends HTMLElement {
         partial.update.push(partialPatchItem(pen, val, geometry, patchFlag));
       } else {
         beforePens.push(oldPen);
-        updatePens.push(structuredClone(pen));
+        updatePens.push(immutableArrays?.length ? cloneValueUpdate(pen, immutableArrays) : structuredClone(pen));
       }
     }
 

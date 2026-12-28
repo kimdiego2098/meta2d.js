@@ -21,17 +21,35 @@ function font(pen: ChartPen, axis: 'xAxis' | 'yAxis') {
   });
 }
 
-/** 时间轴按当前窗口选择读数密度，完整采样时间仍由原始标签和悬浮提示保留。 */
-function timeLabels(values: string[]): string[][] {
-  const timestamps = values.map(value => /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?/.exec(value));
-  if (!timestamps.length || timestamps.some(value => !value)) return values.map(value => value.split('\n'));
-  const sameDay = timestamps.every(value => value![1] === timestamps[0]![1]);
-  const sameMinute = sameDay && timestamps.every(value => value![2] === timestamps[0]![2]);
-  const sameSecond = sameMinute && timestamps.every(value => value![3] === timestamps[0]![3]);
-  return timestamps.map((value, index) => {
-    const time = value![2] + (sameMinute && value![3] ? ':' + value![3] : '') + (sameSecond && value![4] ? value![4] : '');
-    return !sameDay || index === 0 ? [value![1], time] : [time];
-  });
+/** 列表只检查一次时间跨度，具体年月日和换行仅在刻度有空间显示时生成。 */
+function axisLabels(values: string[]) {
+  const pattern = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?/;
+  const first = values.length ? pattern.exec(values[0]) : null;
+  if (first && values.every(value => typeof value === 'string' && pattern.test(value))) {
+    const sameDay = values.every(value => value.startsWith(first[1]));
+    const sameMinute = sameDay && values.every(value => value.startsWith(first[2], 11));
+    const sameSecond = sameMinute && values.every(value => first[3]
+      ? value.startsWith(':' + first[3], 16) : value[16] !== ':');
+    return {
+      lineCount: 2,
+      /** 日期跨天或第一列保留完整日期，亚秒窗口才显示小数秒。 */
+      read(index: number) {
+        const match = pattern.exec(values[index])!;
+        const time = match[2] + (sameMinute && match[3] ? ':' + match[3] : '') + (sameSecond && match[4] ? match[4] : '');
+        return !sameDay || index === 0 ? [match[1], time] : [time];
+      }
+    };
+  }
+  let lineCount = 1;
+  for (const value of values) {
+    if (typeof value !== 'string' || !value.includes('\n')) continue;
+    lineCount = Math.max(lineCount, value.split('\n').length);
+  }
+  return {
+    lineCount,
+    /** 非时间分类保留原有多行文字，数值类目也按标签处理。 */
+    read: (index: number) => String(values[index] ?? '').split('\n')
+  };
 }
 
 /** 绘制折线图/柱状图共用的坐标轴，并返回绘图区和刻度范围。 */
@@ -58,12 +76,13 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   range.max = maximum;
   range.interval = (maximum - minimum) / split;
   const yLabel = pen.yAxis?.axisLabel;
-  const labels = timeLabels(pen.xAxisData || []);
+  const values = pen.xAxisData || [];
+  const labels = axisLabels(values);
   const xLabel = pen.xAxis?.axisLabel;
   const xFontSize = xLabel?.fontSize || pen.fontSize || 12;
   const yFontSize = yLabel?.fontSize || pen.fontSize || 12;
   const xLineHeight = Math.max(xFontSize, xFontSize * (xLabel?.lineHeight || pen.lineHeight || 1.2));
-  const lineCount = Math.max(1, ...labels.map(lines => lines.length));
+  const lineCount = labels.lineCount;
   // 先测完整纵轴文字，再分配绘图区；负号与大数不能伸到图元之外。
   const ticks = Array.from({ length: split + 1 }, (_, index) => String(Number((maximum - index * range.interval!).toPrecision(12))));
   ctx.save();
@@ -110,18 +129,19 @@ export function drawAxis(ctx: CanvasRenderingContext2D, pen: ChartPen): { rect: 
   ctx.lineTo(rect.x + rect.width, rect.y + rect.height);
   ctx.stroke();
 
-  const count = Math.max(labels.length, getSeries(pen).reduce((max, series) => Math.max(max, series.length), 0), 1);
+  const count = Math.max(values.length, getSeries(pen).reduce((max, series) => Math.max(max, series.length), 0), 1);
   ctx.font = font(pen, 'xAxis');
   ctx.fillStyle = pen.xAxis?.axisLabel?.fontColor || pen.color || '#BFBFBF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   let previousRight = x - 16 * scale;
   let previousCenter = -Infinity;
-  labels.forEach((lines, index) => {
+  values.forEach((_value, index) => {
     const center = rect.x + ((index + 0.5) * rect.width) / count;
     // 时间刻度至少相隔一百个设计像素，只减少标签，不改变系列点位或作者原始时间。
     if (center - previousCenter < 100 * scale || center < previousRight + 16 * scale) return;
-    const half = Math.max(0, ...lines.map(line => ctx.measureText(line).width)) / 2;
+    const lines = labels.read(index);
+    const half = lines.reduce((largest, line) => Math.max(largest, ctx.measureText(line).width), 0) / 2;
     if (center - half < x || center + half > x + width || center - half < previousRight + 16 * scale) return;
     for (let line = 0; line < lines.length; line++) ctx.fillText(lines[line], center, rect.y + rect.height + 8 * scale + line * xLineHeight);
     previousRight = center + half;

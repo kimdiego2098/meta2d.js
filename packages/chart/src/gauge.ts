@@ -55,11 +55,33 @@ function getAxisSegments(pen: ChartPen): AxisSegment[] {
     .sort((a, b) => a.end - b.end);
 }
 
-function getPointerColor(pen: ChartPen, value: number, min: number, max: number, colors: string[]): string {
-  const segments = getAxisSegments(pen);
+/** 指针与已填弧共用本次量程比例和有序色段。 */
+function getPointerColor(segments: AxisSegment[], ratio: number, colors: string[]): string {
   if (!segments.length) return colors[0] || '#1890ff';
-  const ratio = Math.min(1, Math.max(0, (value - min) / Math.max(max - min, Number.EPSILON)));
   return (segments.find((segment) => ratio <= segment.end) || segments[segments.length - 1]).color;
+}
+
+/** 同一画布的相同量程复用刻度文本与字宽，缓存有界并随绘制上下文释放。 */
+const gaugeLabels = new WeakMap<CanvasRenderingContext2D, Map<string, { text: string; width: number }[]>>();
+
+/** 均分刻度保留小量程的有效位，两个端点沿用作者数字。 */
+function getGaugeLabels(ctx: CanvasRenderingContext2D, min: number, max: number, count: number) {
+  let entries = gaugeLabels.get(ctx);
+  if (!entries) {
+    entries = new Map();
+    gaugeLabels.set(ctx, entries);
+  }
+  const key = `${min}:${max}:${count}:${ctx.font}`;
+  const previous = entries.get(key);
+  if (previous) return previous;
+  const labels = Array.from({ length: count + 1 }, (_, index) => {
+    const value = index === 0 ? min : index === count ? max : Number((min + (max - min) * (index / count)).toPrecision(12));
+    const text = String(value);
+    return { text, width: ctx.measureText(text).width };
+  });
+  if (entries.size >= 32) entries.delete(entries.keys().next().value!);
+  entries.set(key, labels);
+  return labels;
 }
 
 function drawArc(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, arc: ArcConfig, from: number, to: number) {
@@ -88,6 +110,10 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const scale = Math.max(0.1, finite((pen.calculative as { scale?: number } | undefined)?.scale, 1));
   const colors = getColors(pen);
   const backgroundWidth = Math.max(2, radius / 10);
+  // 绑定尚未取得有效读数时保留量程与刻度，不把指针放在最小值上。
+  const hasValue = typeof pen.value === 'number' && Number.isFinite(pen.value);
+  const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
+  const valueRatio = safeMax > min ? (value - min) / (safeMax - min) : 0;
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -96,10 +122,8 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   drawArc(ctx, centerX, centerY, radius, arc, 0, 1);
 
   let pointerColor = colors[0] || '#1890ff';
-  if (!pen.isClock) {
+  if (!pen.isClock && hasValue) {
     const segments = getAxisSegments(pen);
-    const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
-    const valueRatio = Math.min(1, Math.max(0, (value - min) / Math.max(safeMax - min, Number.EPSILON)));
     // 这里保持 1.0 的倒序覆盖绘制：每段都从起点绘制到当前值或该段阈值。
     // 后绘制的低阈值区间会覆盖前面较高阈值区间，最终形成连续的分段颜色。
     for (let index = segments.length - 1; index >= 0; index--) {
@@ -109,7 +133,7 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
       ctx.strokeStyle = segment.color;
       drawArc(ctx, centerX, centerY, radius, arc, 0, segmentEnd);
     }
-    pointerColor = getPointerColor(pen, value, min, safeMax, colors);
+    pointerColor = getPointerColor(segments, valueRatio, colors);
   }
 
   // 主刻度和次刻度使用弧长计算，避免小图元出现负数虚线间距。
@@ -135,11 +159,16 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   ctx.setLineDash([]);
 
   const tickLabel = pen.tickLabel;
+  // 指针长度以刻度文字最内侧为界，变化中的指针经过零点和端点时也不穿过数字。
+  let pointerLength = radius * 0.8;
   if (tickLabel?.show !== false) {
     // 刻度文字位置保持 1.0：文字半径位于主刻度内侧一个半径宽度。
     const textRadius = Math.max(0, radius - backgroundWidth - radius / 20);
     ctx.fillStyle = tickLabel?.color || '#999999';
-    ctx.font = `${Math.max(1, finite(tickLabel?.fontSize, finite(pen.fontSize, 12))) * scale}px ${tickLabel?.fontFamily || pen.fontFamily || 'Arial'}`;
+    const tickFontSize = Math.max(1, finite(tickLabel?.fontSize, finite(pen.fontSize, 12))) * scale;
+    ctx.font = `${tickFontSize}px ${tickLabel?.fontFamily || pen.fontFamily || 'Arial'}`;
+    const tickWidth = Math.max(1, radius * 0.42);
+    const labels = pen.isClock ? undefined : getGaugeLabels(ctx, min, safeMax, splitNumber);
     for (let index = 0; index <= splitNumber; index++) {
       if (Math.abs(Math.abs(startAngle - endAngle) - 360) < 1e-6 && index === 0) continue;
       // 使用 1.0 的角度公式，避免经过弧度归一化后文字位置产生偏移。
@@ -150,8 +179,17 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
       // 这里的对齐方向与 1.0 保持一致（左右方向看似反直觉，但对应原版视觉位置）。
       ctx.textAlign = cosine > 0.02 ? 'end' : cosine < -0.02 ? 'start' : 'center';
       ctx.textBaseline = sine > 0.02 ? 'top' : sine < -0.02 ? 'bottom' : 'middle';
-      const number = min + ((safeMax - min) * index) / splitNumber;
-      ctx.fillText(String(Math.round(number * 1000) / 1000), centerX + textRadius * cosine, centerY - textRadius * sine);
+      const x = centerX + textRadius * cosine, y = centerY - textRadius * sine;
+      if (!labels) {
+        const number = min + ((safeMax - min) * index) / splitNumber;
+        ctx.fillText(String(Math.round(number * 1000) / 1000), x, y);
+      } else {
+        const label = labels[index];
+        const width = Math.min(tickWidth, label.width);
+        const inset = width * Math.abs(cosine) + tickFontSize * Math.abs(sine);
+        pointerLength = Math.min(pointerLength, Math.max(radius * 0.28, textRadius - inset - 3 * scale));
+        ctx.fillText(label.text, x, y, tickWidth);
+      }
     }
   }
 
@@ -166,9 +204,8 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
     drawPointer(ctx, centerX, centerY, radius * 0.5, degreeToRadian(hour * 30 - 90), handColor(0));
     drawPointer(ctx, centerX, centerY, radius * 0.7, degreeToRadian(minute * 6 - 90), handColor(1));
     drawPointer(ctx, centerX, centerY, radius * 0.8, degreeToRadian(second * 6 - 90), handColor(2));
-  } else {
-    const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
-    drawPointer(ctx, centerX, centerY, radius * 0.8, arc.start + arc.sweep * ((value - min) / Math.max(safeMax - min, Number.EPSILON)), pointerColor);
+  } else if (hasValue) {
+    drawPointer(ctx, centerX, centerY, pointerLength, arc.start + arc.sweep * valueRatio, pointerColor);
   }
 
   const title = pen.titleLabel;
@@ -177,9 +214,11 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const clockText = `${String(Math.floor(finite(pen.hourvalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.minutevalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.secondvalue, 0))).padStart(2, '0')}`;
-  const valueText = `${Math.round(finite(pen.value, min) * 1000) / 1000} ${pen.unit || ''}`.trim();
-  // 时钟数字向圆心收拢，给下半圈刻度留出独立文字区域。
-  ctx.fillText(pen.isClock ? clockText : valueText, centerX, centerY + radius * (pen.isClock ? 0.4 : 0.55));
+  const valueText = `${hasValue ? pen.value : '—'} ${pen.unit || ''}`.trim();
+  // 带底部名称的仪表在末端刻度与名称之间显示读数，长单位与负值按可用宽度收窄。
+  const caption = pen.text && Number(pen.textTop) >= 0.85;
+  if (pen.isClock) ctx.fillText(clockText, centerX, centerY + radius * 0.4);
+  else ctx.fillText(valueText, centerX, centerY + radius * (caption ? 0.76 : 0.55), radius * (caption ? 1.65 : 1.05));
   if (pen.isClock) {
     ctx.fillStyle = pen.color || '#999999';
     ctx.beginPath();

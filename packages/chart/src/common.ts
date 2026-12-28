@@ -103,10 +103,22 @@ export function getSeries(pen: ChartPen): ChartSeries[] {
 
 /** 柱图自动量程包含零基线，折线按有效采样取范围，作者显式端点保持优先。 */
 export function getRange(pen: ChartPen) {
-  const values = getSeries(pen).flat().map(getFiniteNumericValue).filter((value): value is number => value !== undefined);
-  const includeZero = pen.type === 'histogram';
-  const min = pen.min ?? (values.length ? Math.min(...values, ...(includeZero ? [0] : [])) : 0);
-  const max = pen.max ?? (values.length ? Math.max(...values, ...(includeZero ? [0] : [])) : 1);
+  // 逐点收集有限端点，不展开采样数组为函数参数。多条满容量曲线不会超过引擎调用栈。
+  let low = Infinity, high = -Infinity;
+  if (pen.min == null || pen.max == null) {
+    for (const series of getSeries(pen)) {
+      for (const item of series) {
+        const value = getFiniteNumericValue(item);
+        if (value === undefined) continue;
+        if (value < low) low = value;
+        if (value > high) high = value;
+      }
+    }
+  }
+  if (low === Infinity) { low = 0; high = 1; }
+  if (pen.type === 'histogram') { low = Math.min(0, low); high = Math.max(0, high); }
+  const min = pen.min ?? low;
+  const max = pen.max ?? high;
   return { min, max: max === min ? min + 1 : max };
 }
 
