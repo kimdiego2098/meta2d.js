@@ -6,7 +6,7 @@ import {
   Pen,
   Point,
 } from '../../models';
-import { fromArrow, toArrow } from './arrow';
+import { fromArrow, solidArrowInset, toArrow } from './arrow';
 
 type LineGradientContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -30,26 +30,57 @@ export function renderLineGradientPath(ctx: LineGradientContext, pen: Pen, gradi
   ctx.setLineDash(gradientPen.lineDash || []);
   ctx.lineDashOffset = gradientPen.lineDashOffset || 0;
 
-  if (
-    gradientPen.type === 'curve' ||
+  const startInset = gradientPen.fromArrow ? solidArrowInset(gradientPen, true, ctx) : 0;
+  const endInset = gradientPen.toArrow ? solidArrowInset(gradientPen, false, ctx) : 0;
+  const sampled = gradientPen.type === 'curve' ||
     gradientPen.type === 'mind' ||
     (gradientPen.lineSmooth || 0) > 0 ||
-    hasLineCrossSegment(gradientPen)
-  ) {
-    const step = Math.min(0.04, Math.max(0.01, 24 / (gradientPen.length || 1)));
-    const points = getCurveSegmentPoints(gradientPen, step, true, true);
-    let lastNormal: Point;
-    for (let i = 1; i < points.length; i++) {
-      lastNormal = drawLineGradientSegment(ctx, gradientPen, points[i - 1], points[i], lastNormal);
-    }
+    hasLineCrossSegment(gradientPen);
+  if (sampled || startInset || endInset) {
+    const points = sampled ? getCurveGradientPoints(gradientPen) : gradientPen.anchors;
+    drawGradientPoints(ctx, gradientPen, points, startInset, endInset);
   } else {
     drawAnchorGradientPath(ctx, gradientPen);
   }
 
-  drawLineGradientCaps(ctx, gradientPen);
+  drawLineGradientCaps(ctx, gradientPen, startInset, endInset);
   drawLineGradientArrows(ctx, gradientPen);
   ctx.restore();
   return true;
+}
+
+/** 从首尾沿采样路径量取标记遮盖的长度，短采样段可能连续落在同一个标记内。 */
+function insetGradientIndex(points: Point[], index: number, direction: 1 | -1, distance: number) {
+  while (distance > 0 && points[index + direction]) {
+    const a = points[index], b = points[index + direction];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length > distance) return index + direction * distance / length;
+    distance -= length;
+    index += direction;
+  }
+  return index;
+}
+
+/** 只有截断位置落在段内时才插值，绝不改写由整条连线共享的采样缓存。 */
+function gradientPointAt(points: Point[], position: number): Point {
+  const index = Math.floor(position);
+  if (position === index) return points[index];
+  const a = points[index], b = points[index + 1], t = position - index;
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+/** 渐变线的中间段继续沿用已缓存坐标，端点与普通线使用相同的线帽和箭头尺寸。 */
+function drawGradientPoints(ctx: LineGradientContext, pen: Pen, points: Point[], startInset: number, endInset: number) {
+  const start = startInset ? insetGradientIndex(points, 0, 1, startInset) : 0;
+  const end = endInset ? insetGradientIndex(points, points.length - 1, -1, endInset) : points.length - 1;
+  if (start >= end) return;
+  let from = gradientPointAt(points, start);
+  let lastNormal: Point;
+  for (let i = Math.floor(start) + 1; i < end; i++) {
+    lastNormal = drawLineGradientSegment(ctx, pen, from, points[i], lastNormal);
+    from = points[i];
+  }
+  drawLineGradientSegment(ctx, pen, from, gradientPointAt(points, end), lastNormal);
 }
 
 function drawAnchorGradientPath(ctx: LineGradientContext, pen: Pen) {
@@ -212,20 +243,22 @@ function getLineCapExtension(start: Point, end: Point) {
   };
 }
 
-function drawLineGradientCaps(ctx: LineGradientContext, pen: Pen) {
+function drawLineGradientCaps(ctx: LineGradientContext, pen: Pen, startInset: number, endInset: number) {
   if (pen.close || (!pen.fromLineCap && !pen.toLineCap)) {
     return;
   }
 
-  for (const cap of getLineGradientCapSegments(pen)) {
-    if (!cap.lineCap || cap.lineCap === 'butt') {
+  for (const [index, cap] of getLineGradientCapSegments(pen).entries()) {
+    if ((index === 0 ? startInset : endInset) || !cap.lineCap || cap.lineCap === 'butt') {
       continue;
     }
 
     const extension = getLineCapExtension(cap.start, cap.end);
     ctx.save();
     ctx.lineCap = cap.lineCap;
-    drawLineGradientSegment(ctx, pen, { x: cap.end.x - extension.x, y: cap.end.y - extension.y }, cap.end);
+    // 两个线帽各自落在最外侧锚点，首段末端是折点或另一个箭头。
+    const endpoint = index === 0 ? cap.start : cap.end;
+    drawLineGradientSegment(ctx, pen, { x: endpoint.x - extension.x, y: endpoint.y - extension.y }, endpoint);
     ctx.restore();
   }
 }

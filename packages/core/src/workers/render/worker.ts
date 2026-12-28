@@ -2580,6 +2580,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
 
     if (pen.lineDash) {
       ctx.setLineDash(pen.lineDash);
+      // 普通描边与渐变、拖动预览及 SVG 导出共用图元的虚线起始偏移。
+      ctx.lineDashOffset = pen.lineDashOffset || 0;
     }
     if (pen.flipX || pen.flipY) {
       flipRender(ctx, pen);

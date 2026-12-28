@@ -71,6 +71,8 @@ export interface Player {
   play: boolean;
   pen: Pen;
   animation?: Animation;
+  /** 播放进度只属于当前播放器，不能随图元配置补丁回写作者文档。 */
+  linePosition: number;
   currentAnimation?: number;
   currentFrame?: Frame;
   currentFrameIndex?: number;
@@ -433,6 +435,7 @@ export function onStartAnimate(e: MessageEvent) {
       pen: structuredClone(pen) as Pen,
       animation,
       currentAnimation,
+      linePosition: 0,
       counter: 1,
       lastTime: 0,
     };
@@ -444,9 +447,7 @@ export function onStartAnimate(e: MessageEvent) {
       players[id].connectedLines = connectedLines[id];
     }
 
-    if (pen.category === PenCategory.Line) {
-      players[id].animation.lineAnimation.position = 0;
-    } else {
+    if (pen.category !== PenCategory.Line) {
       players[id].currentFrame = players[id].animation.frames[0];
       players[id].currentFrameIndex = 0;
       const initState = {} as Pen;
@@ -537,7 +538,7 @@ function stopPlayers(penIds: string[]) {
       // 连线动画停止：linePosition 归零并按连线区域清空重画一次，把最后一帧的动画画面擦掉。
       // render 那边 onUpdateAnimateState 不再自己重画 —— 它拿不到这条线的区域，沿用上一次的 boundary
       // 不清屏（或只清一部分）就叠画，半透明连线整条/局部变深。
-      player.animation.lineAnimation.position = 0;
+      player.linePosition = 0;
       updateLineProperties(player);
       if (groupNodes.has(id)) finishGroupPlayer(player);
     } else if (player?.animation && !player.animation.keepAnimationState) {
@@ -610,13 +611,7 @@ export function isAnimating(id: string) {
   return !!players[id] || groupNodes.has(id);
 }
 
-/**
- * 同步正在播放的动画配置。
- *
- * 主线程修改 animations 后，calc Worker 会收到新的图元快照；播放器原先保存的是
- * startAnimate 时的动画对象，若不替换，连线动画会继续读取旧的 span。替换时保留
- * 当前 position，避免改配置导致动画跳回起点或因 position 缺失变成 NaN。
- */
+/** 播放中替换连线的速度、样式等配置，沿用播放器自己的进度。 */
 export function updateAnimate(pen: Pen) {
   const player = players[pen.id];
   if (!player || !pen.animations?.length) {
@@ -628,9 +623,7 @@ export function updateAnimate(pen: Pen) {
     return;
   }
 
-  const position = player.animation?.lineAnimation?.position;
   player.animation = animation;
-  animation.lineAnimation.position = position ?? 0;
 }
 
 export function removeAnimate(id: string) {
@@ -756,12 +749,12 @@ function animate() {
       // 连线动画
       if (player.animation.lineAnimation) {
         // 连线动画无需初始化帧
-        if (player.animation.lineAnimation.position > player.pen.length) {
+        if (player.linePosition > player.pen.length) {
           ++player.counter;
           // 连线动画，属性值回到初始状态继续循环播放
-          player.animation.lineAnimation.position = 0;
+          player.linePosition = 0;
         } else {
-          player.animation.lineAnimation.position += player.animation.lineAnimation.span ?? 5;
+          player.linePosition += player.animation.lineAnimation.span ?? 5;
         }
 
         updateLineProperties(player);
@@ -984,7 +977,7 @@ function updateLineProperties(player: Player) {
   const changedProperties: { [penId: string]: Pen } = {};
 
   // 添加到重绘列表
-  changedProperties[player.pen.id] = { linePosition: player.animation.lineAnimation.position };
+  changedProperties[player.pen.id] = { linePosition: player.linePosition };
 
   // 几何取 penMap 里的当前值，而不是动画开始时的克隆 player.pen：rebaseAnimate 不处理连线动画，
   // 连线被拖走后克隆还停在原位 ⇒ 重绘区按旧矩形算，render 只在新旧矩形重叠的那一段画动画（一半有一半没有）。

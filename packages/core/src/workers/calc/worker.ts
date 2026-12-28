@@ -505,6 +505,8 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
   const _tPick = probe.now();
   const { pen, anchor, linePoint, cp, rotatePoint, sizePoint, sizeDirection, top } =
     resolveConnectedLineAnchor(pick(pickX, pickY), pickX, pickY, connectFrom) || {};
+  // 后续还有控制点消息时，主体尚不能代表整次拾取结果。普通悬停不另发完成消息。
+  const editorPickId = !anchor && !sizePoint && !rotatePoint && !_sizePoint && !_rotatePoint ? e.data.editorPickId : undefined;
   probe.time('pick', _tPick);
   // 最上层命中（Alt 直接选中用）。选中目标没变、只是在同一编组的子图元间移动时，单独补一条轻量消息
   const topId = top?.id;
@@ -520,7 +522,7 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
       const isLineBody = pen.category === PenCategory.Line && !anchor;
       // 明确输入补齐目标，仍复用未变的覆盖边界，不能为每次按下/松开重算重叠图元集合。
       if (isPointerRequest && !isLineBody) {
-        self.postMessage({ action: WorkerMessage.Pick, hover: pen, linePoint, topId } satisfies PickResultMessage);
+        self.postMessage({ action: WorkerMessage.Pick, hover: pen, linePoint, topId, editorPickId } satisfies PickResultMessage);
       }
       if (anchor) {
         // 移入新锚点
@@ -540,6 +542,7 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
         _cp = undefined;
         self.postMessage({
           action: WorkerMessage.Pick,
+          editorPickId,
           hover: pen,
           linePoint,
           topId,
@@ -572,6 +575,7 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
       } else {
         self.postMessage({
           action: WorkerMessage.Pick,
+          editorPickId,
           hover: pen,
           boundary,
           penIds,
@@ -584,7 +588,7 @@ function onPick(e: MessageEvent<PickRequestMessage>) {
     hoverId = undefined;
     _anchor = undefined;
     _cp = undefined;
-    self.postMessage({ action: WorkerMessage.Pick, topId } satisfies PickResultMessage);
+    self.postMessage({ action: WorkerMessage.Pick, topId, editorPickId } satisfies PickResultMessage);
   }
 
   if (sizePoint) {

@@ -18,6 +18,8 @@ export type ValueOptions = {
   record?: boolean; // 是否记录编辑日志logAction或录制数据变化，以便数据回放
   /** 仅非录制的即时静默更新可共享本次整体替换的顶层数组。调用方及图元钩子须保证发布后不再改写数组或其成员。 */
   immutableArrays?: readonly string[];
+  /** 仅对即时设置生效。修改组合的可见性时保留各子项原来的显隐值，绘制仍受父级约束。 */
+  preserveChildVisibility?: boolean;
 };
 
 export type Dropdown = string | IValue;

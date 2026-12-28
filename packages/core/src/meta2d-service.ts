@@ -28,6 +28,33 @@ function nearestSnapOffset(coordinates: number[], target: number, translation: n
   return source + translation - target;
 }
 
+/** 吸附和标尺共用设计外框，选中描边、文字外溢与按屏幕像素绘制的阴影不参与定位。 */
+export function emptySnapBounds() {
+  return { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+}
+
+/** 转动后用中心和两条半轴投影求外框，避免拖动时逐个图元复制和旋转四个角点。 */
+export function includeSnapPen(bounds: ReturnType<typeof emptySnapBounds>, pen: Pen) {
+  let left = pen.x ?? 0, top = pen.y ?? 0;
+  let right = pen.ex ?? left + (pen.width ?? 0), bottom = pen.ey ?? top + (pen.height ?? 0);
+  if (pen.rotate && pen.rotate % 360) {
+    const angle = pen.rotate * Math.PI / 180;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    const px = pen.pivot?.x ?? cx, py = pen.pivot?.y ?? cy;
+    const x = px + (cx - px) * cos - (cy - py) * sin;
+    const y = py + (cx - px) * sin + (cy - py) * cos;
+    const halfWidth = (Math.abs((right - left) * cos) + Math.abs((bottom - top) * sin)) / 2;
+    const halfHeight = (Math.abs((right - left) * sin) + Math.abs((bottom - top) * cos)) / 2;
+    left = x - halfWidth; right = x + halfWidth;
+    top = y - halfHeight; bottom = y + halfHeight;
+  }
+  bounds.left = Math.min(bounds.left, left);
+  bounds.top = Math.min(bounds.top, top);
+  bounds.right = Math.max(bounds.right, right);
+  bounds.bottom = Math.max(bounds.bottom, bottom);
+}
+
 /** 吸附使用真实坐标和最近候选，选区边界与坐标索引在本次移动中只计算一次。 */
 export function snapToPen(this: Meta2d, x: number, y: number) {
   let offsetX = 0;
@@ -42,25 +69,23 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
   const activeIdSet = new Set<string>();
   const sourceX = new Set<number>();
   const sourceY = new Set<number>();
-  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const bounds = emptySnapBounds();
   for (const pen of this.activePens) {
     activeIdSet.add(pen.id);
     sourceX.add(pen.x).add(pen.pivot?.x ?? pen.x + pen.width / 2).add(pen.ex);
     sourceY.add(pen.y).add(pen.pivot?.y ?? pen.y + pen.height / 2).add(pen.ey);
-    left = Math.min(left, pen.x); top = Math.min(top, pen.y);
-    right = Math.max(right, pen.ex); bottom = Math.max(bottom, pen.ey);
+    includeSnapPen(bounds, pen);
   }
   if (!activeIdSet.size) return { offsetX, offsetY };
-  const coordinatesX = [...sourceX].sort((a, b) => a - b);
-  const coordinatesY = [...sourceY].sort((a, b) => a - b);
+  const { left, top, right, bottom } = bounds;
 
-  if (this.guideLines) {
+  if (this.guideLines?.length && this.guideLinesVisible !== false && this.options?.rule?.enable) {
     // 辅助线仍对齐整个选区的边界，图元吸附才使用各成员的独立坐标。
-    const boundary = this.activeBoundary;
-    const guideCoordinatesX = [boundary.x, boundary.pivot.x, boundary.ex].sort((a, b) => a - b);
-    const guideCoordinatesY = [boundary.y, boundary.pivot.y, boundary.ey].sort((a, b) => a - b);
+    const guideCoordinatesX = [left, (left + right) / 2, right];
+    const guideCoordinatesY = [top, (top + bottom) / 2, bottom];
     for (const line of this.guideLines) {
-      if (line.isVertical) {
+      // 横线固定 Y，竖线固定 X。坐标含义与标尺创建和 utility 线程绘制一致。
+      if (!line.isVertical) {
         const offset = nearestSnapOffset(guideCoordinatesY, line.pos, y);
         if (Math.abs(offset) <= minY) {
           minY = Math.abs(offset);
@@ -82,13 +107,12 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
 
   // 辅助线的优先级最高
   if (guideX && guideY) {
-    return {
-      offsetX,
-      offsetY,
-    };
+    return { offsetX, offsetY, guideX, guideY, left, top };
   }
 
   // 可见性和选区身份均使用已有集合，候选边界在最终命中后才构造。
+  const coordinatesX = guideX ? [] : [...sourceX].sort((a, b) => a - b);
+  const coordinatesY = guideY ? [] : [...sourceY].sort((a, b) => a - b);
   const inViewSet = this.inViewPenIdSet;
   let xTarget: Pen, yTarget: Pen;
   let targetX: number, targetY: number;
@@ -130,7 +154,34 @@ export function snapToPen(this: Meta2d, x: number, y: number) {
   return {
     offsetX,
     offsetY,
+    guideX,
+    guideY,
+    left,
+    top,
     xLine,
     yLine,
   };
+}
+
+/** 拖动预览和最终落点共用吸附结果。精确命中时偏移为零，不能再用网格覆盖；锁定轴始终为零。 */
+export function resolveDragPosition(this: Meta2d, x: number, y: number, lockX: boolean, lockY: boolean) {
+  if (lockX) x = 0;
+  if (lockY) y = 0;
+  const snap = this.snapToPen(x, y);
+  if (lockX) snap.xLine = undefined;
+  else x -= snap.offsetX || 0;
+  if (lockY) snap.yLine = undefined;
+  else y -= snap.offsetY || 0;
+  if (this.options.alignGrid) {
+    const grid = this.options.grid?.size || 20;
+    if (!lockX && !snap.guideX && !snap.xLine && !snap.offsetX) {
+      const left = snap.left ?? this.activeBoundary.x;
+      x = Math.round((left + x) / grid) * grid - left;
+    }
+    if (!lockY && !snap.guideY && !snap.yLine && !snap.offsetY) {
+      const top = snap.top ?? this.activeBoundary.y;
+      y = Math.round((top + y) / grid) * grid - top;
+    }
+  }
+  return { x, y, snap };
 }

@@ -115,6 +115,8 @@ export function getDirection(pt1: Point, pt2: Point) {
 // 根据连线终点和临时点，计算正交线的新的终点
 export function getOrthogonalPoint(pt: Point, temp: Point) {
   const pts = [];
+  // 对向接口共线时会直接返回，提前给已吸附的末端分配稳定编号。
+  if (temp.connectedPen) temp.id ||= s8();
 
   if (pt.x === temp.x && pt.direction === Direction.Up && temp.direction === Direction.Bottom && pt.y > temp.y) {
     return [temp];
@@ -613,12 +615,17 @@ export function getOrthogonalPoint(pt: Point, temp: Point) {
 
   const end = pts.length - 1;
   if (end < 0) {
+    // 两个已吸附接口即使相距很近，也要保留终点身份和双向连接。
+    if (temp.connectedPen) {
+      if (pt.x !== temp.x && pt.y !== temp.y) pts.push({ id: s8(), x: pt.x, y: temp.y, temp: temp.temp });
+      pts.push(temp);
+    }
     return pts;
   }
 
   const dx = temp.x - pts[end].x;
   const dy = temp.y - pts[end].y;
-  if (dx * dx + dy * dy >= 100) {
+  if (temp.connectedPen || dx * dx + dy * dy >= 100) {
     if (temp.id == undefined) {
       temp.id = s8();
     }
@@ -628,7 +635,8 @@ export function getOrthogonalPoint(pt: Point, temp: Point) {
   return pts;
 }
 
-export function simplifyOrthogonalPoints(pts: Point[]): Point[] {
+/** 正式路径和已吸附端点必须精确保留；只允许忽略自由绘制时的微小尾段。 */
+export function simplifyOrthogonalPoints(pts: Point[], preserveEnd = false): Point[] {
   if (!pts || pts.length <= 2) {
     return pts;
   }
@@ -661,6 +669,7 @@ export function simplifyOrthogonalPoints(pts: Point[]): Point[] {
 
   if (
     result.length > 2 &&
+    !preserveEnd && !result[result.length - 1].connectedPen &&
     Math.abs(result[result.length - 1].x - result[result.length - 2].x) < 5 &&
     Math.abs(result[result.length - 1].y - result[result.length - 2].y) < 5
   ) {

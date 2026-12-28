@@ -87,7 +87,7 @@ export function renderRule(options: Options, data: Meta2dData, guideLines?: Guid
   }
 
   if (guideLines?.length) {
-    drawGuideLines(guideLines, data.x, data.y, scale, logicalWidth, logicalHeight);
+    drawGuideLines(guideLines, data.x, data.y, scale, logicalWidth, logicalHeight, ruleSize, rule.guidelineColor);
   }
 }
 
@@ -190,6 +190,7 @@ function drawRulerAxis(
   }
 }
 
+/** 参考线从标尺内沿开始，独立三角标记指明可调整的位置，不让线条穿过刻度数字。 */
 function drawGuideLines(
   guideLines: GuideLine[],
   offsetX: number,
@@ -197,22 +198,47 @@ function drawGuideLines(
   scale: number,
   logicalWidth: number,
   logicalHeight: number,
+  size: number,
+  color?: string,
 ) {
+  ctx.save();
   ctx.beginPath();
-  ctx.strokeStyle = GuideLineColor;
+  ctx.strokeStyle = color || GuideLineColor;
+  ctx.setLineDash([5, 4]);
+  ctx.lineWidth = 1;
 
   for (const guideLine of guideLines) {
     const pos = guideLine.pos * scale;
     if (guideLine.isVertical) {
-      const posX = pos + offsetX;
-      ctx.moveTo(posX, 0);
+      const posX = alignStrokeCoordinate(pos + offsetX);
+      if (posX < size || posX > logicalWidth) continue;
+      ctx.moveTo(posX, size);
       ctx.lineTo(posX, logicalHeight);
     } else {
-      const posY = pos + offsetY;
-      ctx.moveTo(0, posY);
+      const posY = alignStrokeCoordinate(pos + offsetY);
+      if (posY < size || posY > logicalHeight) continue;
+      ctx.moveTo(size, posY);
       ctx.lineTo(logicalWidth, posY);
     }
   }
 
   ctx.stroke();
+  ctx.fillStyle = color || GuideLineColor;
+  ctx.beginPath();
+  for (const { isVertical, pos } of guideLines) {
+    const at = pos * scale + (isVertical ? offsetX : offsetY);
+    if (at < size || at > (isVertical ? logicalWidth : logicalHeight)) continue;
+    if (isVertical) {
+      ctx.moveTo(at - 4, size - 5);
+      ctx.lineTo(at, size + 1);
+      ctx.lineTo(at + 4, size - 5);
+    } else {
+      ctx.moveTo(size - 5, at - 4);
+      ctx.lineTo(size + 1, at);
+      ctx.lineTo(size - 5, at + 4);
+    }
+    ctx.closePath();
+  }
+  ctx.fill();
+  ctx.restore();
 }

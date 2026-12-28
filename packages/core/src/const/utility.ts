@@ -2,7 +2,7 @@ import { RuleConfig, RuleStyle } from '../types';
 
 export const RuleTextCorlor = '#555'; // 标尺刻度文字颜色
 export const RuleLineColor = '#aaa'; // 标尺刻度线颜色
-export const GuideLineColor = '#f00'; // 辅助线颜色
+export const GuideLineColor = '#1383bb'; // 设计参考线与红色报警状态采用不同颜色
 
 export const RuleStyleConfigs: Record<RuleStyle, RuleConfig> = {
   [RuleStyle.Simple]: {

@@ -129,7 +129,7 @@ import {
 } from './models';
 import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
 import { getLocalVars, getter, s8 } from './utils';
-import { resizeAnchor, updateConnectedLines, updateLineTextPosition } from './models/pen/service';
+import { prepareExistingConnections, resizeAnchor, updateConnectedLines, updateLineTextPosition } from './models/pen/service';
 
 import { penDefines } from './diagrams';
 import { defaultAnchorFn, elideDefaultAnchors } from './diagrams/base';
@@ -183,6 +183,8 @@ const ClipboardName = 'le5le-clipboard';
 
 /** 新增校验与提交共享同一资格，资源准备和业务根历史在提交所在的同步段内完成。 */
 export interface AddPensOptions {
+  /** 新增的根连线连接已有节点时，反向记录必须同批进入补丁和撤销栈。 */
+  connectExisting?: boolean;
   /** 异步校验结束后重新判断宿主是否仍允许本次新增。 */
   shouldCommit?: () => boolean;
   /** 图元入库前同步登记其依赖资源，校验被拒绝时不产生准备副作用。 */
@@ -336,6 +338,10 @@ export class Meta2d extends HTMLElement {
    */
   pickFrame: number;
   pendingPick: { x: number; y: number };
+  /** 复用已经确认的编辑坐标，未确认的按下由计算线程按序处理。 */
+  editorPickId = 0;
+  confirmedEditorPickId = 0;
+  editorPickPosition?: { x: number; y: number };
   /** 原生失焦与取消同步终止尚未确认的运行输入，退场时移除所属窗口监听。 */
   private cancelRuntimePointer = () => cancelRuntimePointerEvents.call(this);
   /** 上一个处理过的 mousemove，用于跳过浏览器在原位置补发的重复事件（见 handleMouseMove） */
@@ -445,6 +451,8 @@ export class Meta2d extends HTMLElement {
   /** hover worker 已拿到（或正在拿）的拖拽预览图尺寸，按 URL；非 SVG 为 Infinity（loadDragImages） */
   hoverImageSizes = new Map<string, number>();
   guideLines: GuideLine[] = [];
+  /** 临时隐藏不删除坐标或改动画布标尺设置。 */
+  guideLinesVisible = true;
   lastMagnifierCall = 0;
 
   clientRect: DOMRect;
@@ -1494,10 +1502,12 @@ export class Meta2d extends HTMLElement {
     this.hoverAnchor = undefined;
     this.hoverCp = undefined;
     this.lastMove = undefined;
+    this.editorPickPosition = undefined;
     this.topElement.style.cursor = 'default';
     this.activeBoundary = undefined;
     this.activePens = [];
     this.guideLines = [];
+    this.guideLinesVisible = true;
     this.imageStates = {};
     this.gifPlayerImages.clear();
     this.gifLoadingPens.clear();
@@ -1623,7 +1633,7 @@ export class Meta2d extends HTMLElement {
         // 仅把模拟所需字段传入 utility worker，避免传递完整图元中的运行时对象。
         pens: this.getMockPens(),
       },
-      guideLines: this.guideLines,
+      guideLines: this.guideLinesVisible ? this.guideLines : [],
     });
 
     this.execCreateFns();
@@ -2428,6 +2438,8 @@ export class Meta2d extends HTMLElement {
         parentId && this.penMap.get(parentId) !== parentIdentity || options?.shouldCommit?.() === false) {
       return false;
     }
+    const connections = options?.connectExisting && !parentId ? prepareExistingConnections(this.penMap, pens) : undefined;
+    if (options?.connectExisting && !connections) return false;
     options?.beforeCommit?.();
     dealData(pens, this.penMap);
     // GIF 初始播放状态必须在 patch 发往 calc 之前设好：
@@ -2440,6 +2452,20 @@ export class Meta2d extends HTMLElement {
 
     let beforeUpdate: Pen[];
     let update: Pen[];
+
+    // 校验全部通过才触碰原图元；同一节点接入多条线只登记一份前后快照。
+    if (connections) {
+      beforeUpdate = [];
+      update = [];
+      for (const [id, draft] of connections) {
+        const target = this.penMap.get(id);
+        const before = patchClone(target, { patchFlag: PatchFlag.None });
+        if (!target.connectedLines) before.connectedLines = undefined;
+        beforeUpdate.push(before);
+        target.connectedLines = draft.connectedLines;
+        update.push(patchClone(target, { patchFlag: PatchFlag.None }));
+      }
+    }
 
     let parent: Pen;
     if (parentId) {
@@ -2782,14 +2808,16 @@ export class Meta2d extends HTMLElement {
       }
 
       if (this.options.mode === Mode.Edit) {
-        let pens = [...(action.remove || []), ...(action.beforeUpdate || [])];
+        // 显式空选区要求保持未选中，未指定选区时才使用动作中的全部图元。
+        const clearSelection = action.activeIds?.length === 0;
+        let pens = clearSelection ? [] : [...(action.remove || []), ...(action.beforeUpdate || [])];
         if (action.activeIds?.length) {
           const activeIds = new Set(action.activeIds);
           pens = pens.filter((pen) => activeIds.has(pen.id));
         }
         if (pens.length) {
           this.active(pens, action.beforeBoundary);
-        } else if (action.add) {
+        } else if (action.add || clearSelection) {
           this.clearActive();
         }
 
@@ -2816,14 +2844,16 @@ export class Meta2d extends HTMLElement {
       }
 
       if (this.options.mode === Mode.Edit) {
-        let pens = [...(action.add || []), ...(action.update || [])];
+        // 重做整页套用时不能把几千个新增图元变成一次多选。
+        const clearSelection = action.activeIds?.length === 0;
+        let pens = clearSelection ? [] : [...(action.add || []), ...(action.update || [])];
         if (action.activeIds?.length) {
           const activeIds = new Set(action.activeIds);
           pens = pens.filter((pen) => activeIds.has(pen.id));
         }
         if (pens.length) {
           this.active(pens, action.boundary);
-        } else if (action.remove) {
+        } else if (action.remove || clearSelection) {
           this.clearActive();
         }
 
@@ -2899,6 +2929,30 @@ export class Meta2d extends HTMLElement {
 
   hideMap() {
     this.map?.hide();
+  }
+
+  /** 参考线只属于当前画布的编辑视图。标尺和外部面板通过同一入口更新显示与吸附。 */
+  setGuideLines(lines: readonly GuideLine[]) {
+    const next: GuideLine[] = [];
+    const vertical = new Set<number>(), horizontal = new Set<number>();
+    for (const line of lines) {
+      if (!Number.isFinite(line.pos) || typeof line.isVertical !== 'boolean') continue;
+      const positions = line.isVertical ? vertical : horizontal;
+      if (positions.has(line.pos)) continue;
+      positions.add(line.pos);
+      next.push({ isVertical: line.isVertical, pos: line.pos });
+    }
+    this.guideLines = next;
+    this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: this.guideLinesVisible ? next : [] });
+    this.emitter.emit('guideLines', next);
+  }
+
+  /** 平移和缩放后仍保持同一显隐状态，隐藏时一并暂停参考线吸附。 */
+  showGuideLines(visible: boolean) {
+    if (visible === this.guideLinesVisible) return;
+    this.guideLinesVisible = visible;
+    this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: visible ? this.guideLines : [] });
+    this.emitter.emit('guideVisibility', visible);
   }
 
   toggleRule(enabled = !this.options.rule?.enable) {
@@ -3111,7 +3165,7 @@ export class Meta2d extends HTMLElement {
     // 编辑、事件和录制都可能保留独立快照，只有显式的静默显示提交才借用数据。
     const immutableArrays = this.options.mode === Mode.Run && !this.record && !options.mode && options.record === false && preventEvent
       ? options.immutableArrays : undefined;
-    this.valsToPens(patchVals, beforeUpdate, update, undefined, immutableArrays);
+    this.valsToPens(patchVals, beforeUpdate, update, undefined, immutableArrays, options?.preserveChildVisibility);
 
     if (!beforeUpdate.length) {
       return;
@@ -3272,6 +3326,7 @@ export class Meta2d extends HTMLElement {
     updatePens: Pen[],
     partial?: { beforeUpdate: Pen[]; update: Pen[] },
     immutableArrays?: readonly string[],
+    preserveChildVisibility = false,
   ) {
     let oldPenMap: Map<Pen, IValue> = new Map();
     const preventEventByPen = new Map<Pen, boolean>();
@@ -3374,7 +3429,7 @@ export class Meta2d extends HTMLElement {
           pen.children?.length &&
           value &&
           ([...rectKeys, 'rotate'].some((key) => value[key] !== undefined) ||
-            Object.keys(value).some((key) => GroupStylePropSet.has(key) && value[key] !== undefined))
+            Object.keys(value).some((key) => (!preserveChildVisibility || key !== 'visible') && GroupStylePropSet.has(key) && value[key] !== undefined))
         );
       },
     );
@@ -3386,7 +3441,8 @@ export class Meta2d extends HTMLElement {
       }
       const hasGeometryUpdate =
         !!angle || rectKeys.some((key) => val[key] !== undefined && val[key] !== pen[key]);
-      const styleKeys = Object.keys(val).filter((key) => GroupStylePropSet.has(key) && val[key] !== undefined);
+      // 独立显隐不会覆盖被单独隐藏的后代；同批显式提交的子项继续使用自己的设置。
+      const styleKeys = Object.keys(val).filter((key) => (!preserveChildVisibility || key !== 'visible') && GroupStylePropSet.has(key) && val[key] !== undefined);
       if (!hasGeometryUpdate && !styleKeys.length) continue;
 
       const newRect: Rect = {
@@ -4945,6 +5001,10 @@ export class Meta2d extends HTMLElement {
   ) => {
     offsetX?: number; // 吸附后的x的偏移坐标
     offsetY?: number; // 吸附后的y的偏移坐标
+    guideX?: boolean; // 命中竖向参考线时阻止网格二次调整
+    guideY?: boolean; // 命中横向参考线时阻止网格二次调整
+    left?: number; // 不含选中描边和阴影的网格对齐原点
+    top?: number; // 网格和参考线共用相同设计坐标
     xLine?: Pen; // 吸附的x轴参考线。线的端点为{x,y}和{ex,ey}
     yLine?: Pen; // 吸附的y轴参考线。线的端点为{x,y}和{ex,ey}
   };

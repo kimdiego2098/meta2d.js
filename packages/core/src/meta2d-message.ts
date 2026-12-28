@@ -568,6 +568,7 @@ export function getHoverCursor(pen: Pen | undefined, mode: Mode) {
 }
 
 function onPick(this: Meta2d, e: MessageEvent<PickResultMessage>) {
+  if (e.data.editorPickId === this.editorPickId) this.confirmedEditorPickId = e.data.editorPickId;
   this.hoverTopId = e.data.topId;
   this.tooltip?.pick(e.data.topId || (e.data.topOnly ? this.hover?.id : e.data.hover?.id));
   if (e.data.topOnly) {
@@ -1154,7 +1155,7 @@ function onTextAutoSize(this: Meta2d, e: MessageEvent) {
 }
 
 /** 提交前核对当前端点资格；自由端与失效的连接引用必须区分，重连只检查被拖动端。 */
-function canCommitDrawingLine(this: Meta2d, line: Pen, fromRef: Meta2d['drawingLineFrom'], toRef: Meta2d['drawingLineTo'], dragAnchorType?: DragAnchorType): boolean {
+export function canCommitDrawingLine(this: Meta2d, line: Pen, fromRef: Meta2d['drawingLineFrom'], toRef: Meta2d['drawingLineTo'], dragAnchorType?: DragAnchorType): boolean {
   const { disableEmptyLine, disableRepeatLine } = this.options;
 
   /** 拾取快照可能早于异步业务校验，提交资格必须来自当前文档。 */

@@ -87,6 +87,8 @@ export enum WorkerMessage {
 /** 主线程向 calc 查询逻辑坐标；普通悬停允许去重，明确输入通过请求号等待完成。 */
 export interface PickRequestMessage {
   action: WorkerMessage.Pick;
+  /** 编辑悬停的本地序号，只随已有命中结果返回，不要求悬停额外发回执。 */
+  editorPickId?: number;
   /** 位置采用画布逻辑坐标，不能与屏幕像素或视口偏移混用。 */
   x: number;
   y: number;
@@ -99,6 +101,8 @@ export interface PickRequestMessage {
 /** calc 返回的悬停结果只更新命中状态，输入完成由独立消息表达。 */
 export interface PickResultMessage {
   action: WorkerMessage.Pick;
+  /** 当前主体没有待处理的控制点结果时，可直接复用该次编辑拾取。 */
+  editorPickId?: number;
   /** 空命中省略图元，主线程据此清除旧悬停。 */
   hover?: Pen;
   /** 连线主体的最近位置用于后续编辑与运行交互。 */

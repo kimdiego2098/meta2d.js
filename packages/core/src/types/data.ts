@@ -185,6 +185,7 @@ export interface SubscribeConfig extends HttpConfig {
   };
 }
 
+/** 参考线使用设计坐标，竖线保存 X，横线保存 Y。 */
 export interface GuideLine {
   pos: number;
   isVertical: boolean;

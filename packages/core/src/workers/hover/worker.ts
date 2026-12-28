@@ -6,6 +6,7 @@ import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
   Rect,
   canConnectAnchor,
+  Direction,
   Point,
   Pen,
   flipRender,
@@ -616,7 +617,7 @@ function onDrawingLine(e: MessageEvent) {
     e.data.point.connectedAnchor = hoverAnchor.id;
 
     // 已连接端点保留真实锚点精度，与节点变换和提交几何共用同一坐标投影。
-    const { x, y } = getPenAnchorPosition(hover, hoverAnchor);
+    const { x, y, direction } = getPenAnchorPosition(hover, hoverAnchor);
     e.data.point.x = x;
     e.data.point.y = y;
     if (e.data.lineType === 'curve') {
@@ -627,11 +628,9 @@ function onDrawingLine(e: MessageEvent) {
         },
         e.data.point,
       );
-    } else if (e.data.lineType === 'mind') {
-      // 1.0 的 mind 根据起点锚点方向确定出线方向，预览阶段先保存该方向。
-      e.data.point.direction = hoverAnchor.direction;
-    } else if (e.data.lineType === 'orthogonal') {
-      e.data.point.direction = getDirection(
+    } else if (e.data.lineType === 'mind' || e.data.lineType === 'orthogonal') {
+      // 预览与正式重连共用镜像和旋转后的接口朝向。
+      e.data.point.direction = direction !== undefined && direction !== Direction.None ? direction : getDirection(
         {
           x: hover.x + hover.width / 2,
           y: hover.y + hover.height / 2,

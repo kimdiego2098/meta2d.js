@@ -1,5 +1,5 @@
 import { Pen } from '../../models';
-import { fromArrow, toArrow } from './arrow';
+import { arrowStrokeEnd, fromArrow, solidArrowInset, toArrow } from './arrow';
 
 export function curve(
   ctx: CanvasRenderingContext2D,
@@ -14,23 +14,28 @@ export function curve(
 
   ctx.beginPath();
   const first = pen.anchors[0];
-  ctx.moveTo(first.x, first.y);
+  // 使用箭头方向对应的曲线切线缩短笔画，避免端点穿出实心标记。
+  const next = pen.anchors[1];
+  const start = pen.fromArrow ? arrowStrokeEnd(first, first.cp1 || next.cp2 || next, solidArrowInset(pen, true, ctx)) : first;
+  const endInset = pen.toArrow ? solidArrowInset(pen, false, ctx) : 0;
+  ctx.moveTo(start.x, start.y);
 
   for (let i = 1; i < pen.anchors.length; i++) {
     const from = pen.anchors[i - 1];
     const to = pen.anchors[i];
+    const end = endInset && i === pen.anchors.length - 1 ? arrowStrokeEnd(to, to.cp2 || from.cp1 || from, endInset) : to;
 
     if (from.cp1) {
       if (to.cp2) {
-        ctx.bezierCurveTo(from.cp1.x, from.cp1.y, to.cp2.x, to.cp2.y, to.x, to.y);
+        ctx.bezierCurveTo(from.cp1.x, from.cp1.y, to.cp2.x, to.cp2.y, end.x, end.y);
       } else {
-        ctx.quadraticCurveTo(from.cp1.x, from.cp1.y, to.x, to.y);
+        ctx.quadraticCurveTo(from.cp1.x, from.cp1.y, end.x, end.y);
       }
     } else {
       if (to.cp2) {
-        ctx.quadraticCurveTo(to.cp2.x, to.cp2.y, to.x, to.y);
+        ctx.quadraticCurveTo(to.cp2.x, to.cp2.y, end.x, end.y);
       } else {
-        ctx.lineTo(to.x, to.y);
+        ctx.lineTo(end.x, end.y);
       }
     }
   }

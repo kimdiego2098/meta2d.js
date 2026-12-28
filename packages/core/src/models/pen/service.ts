@@ -9,7 +9,7 @@ import { fontCacheSuffix } from '../../utils/font';
 import { Gradient } from './types';
 import { GradientType, Align } from './const';
 import { defaultAnchorFns } from './handle';
-import { getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
+import { connectLine, getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
 import { AnchorMode, Mode, PlayState, type Options } from '../../types';
 import { t } from '../../locale';
 
@@ -1620,6 +1620,14 @@ export function updateNodeLines(penMap: Map<string, Pen>, node: Pen): Pen[] {
  */
 export function getPenAnchorPosition(pen: Pen, anchor: Point): Point {
   const point = structuredClone(anchor);
+  // 图元的接口方向与坐标同为局部值，先镜像再旋转到最接近的画布轴向。
+  if (point.direction !== undefined && point.direction !== Direction.None) {
+    let direction = point.direction;
+    if (pen.flipX && direction % 2 === 1) direction = (direction + 2) % 4;
+    if (pen.flipY && direction % 2 === 0) direction = (direction + 2) % 4;
+    const turns = Math.floor(((pen.rotate || 0) + 45) / 90);
+    point.direction = ((direction + turns) % 4 + 4) % 4;
+  }
 
   if (pen.flipX) {
     point.x = pen.x + pen.ex - point.x;
@@ -1639,6 +1647,35 @@ export function getPenAnchorPosition(pen: Pen, anchor: Point): Point {
   }
 
   return point;
+}
+
+/** 批量接到图上已有设备前，先在反向表副本上核对所有接口及实际位置。 */
+export function prepareExistingConnections(penMap: Map<string, Pen>, lines: Pen[]) {
+  const drafts = new Map<string, Pen>();
+  const ids = new Set<string>();
+  for (const line of lines) {
+    if (!line.id || ids.has(line.id) || penMap.has(line.id) || line.category !== PenCategory.Line || !line.anchors || line.anchors.length < 2) return;
+    ids.add(line.id);
+    const from = line.anchors[0], to = line.anchors[line.anchors.length - 1];
+    if (!from.id || !to.id || from.id === to.id) return;
+    for (const end of [from, to]) {
+      const target = end.connectedPen && penMap.get(end.connectedPen);
+      if (!target || !canUsePenAnchors(target) || target.category === PenCategory.Line || !end.connectedAnchor) return;
+      const anchor = target.anchors?.find(item => item.id === end.connectedAnchor);
+      if (!anchor || anchor.visible === false || anchor.disabled) return;
+      const position = getPenAnchorPosition(target, anchor);
+      if (!(Math.hypot(end.x - position.x, end.y - position.y) <= 0.01)) return;
+      let draft = drafts.get(target.id);
+      if (!draft) {
+        draft = { ...target, connectedLines: [...(target.connectedLines || [])] };
+        drafts.set(target.id, draft);
+      }
+      const size = draft.connectedLines.length;
+      connectLine(draft, anchor, line, end);
+      if (draft.connectedLines.length !== size + 1) return;
+    }
+  }
+  return drafts;
 }
 
 /** 根据最新图元位置更新连线；正交线会丢弃旧中间折点并重新路由。 */
@@ -1667,9 +1704,9 @@ export function updateConnectedLine(line: Pen, nodeMap: Map<string, Pen>): Pen {
     lineAnchor.x = point.x;
     lineAnchor.y = point.y;
 
-    // 正交线的两端都按设备接口朝向路由，避免末段沿接口切线进入设备。
-    if (line.type === 'orthogonal' && lineAnchor.direction === undefined) {
-      lineAnchor.direction = point.direction ?? getDirection(
+    // 设备旋转和镜像后原路径的方向已过期，每次重排按当前可见接口重新取向。
+    if (line.type === 'orthogonal' || line.type === 'mind') {
+      lineAnchor.direction = point.direction !== undefined && point.direction !== Direction.None ? point.direction : getDirection(
         { x: node.x + node.width / 2, y: node.y + node.height / 2 },
         point,
       );
@@ -1711,14 +1748,14 @@ export function updateConnectedLine(line: Pen, nodeMap: Map<string, Pen>): Pen {
 
     const routedPoints = getOrthogonalPoint(from, to);
     const last = routedPoints[routedPoints.length - 1] || from;
-    if (last.id !== to.id) {
+    if (last !== to) {
       // 极短连线可能被正交算法省略终点；已连接端点必须保留，必要时补一个直角折点。
       if (last.x !== to.x && last.y !== to.y) {
         routedPoints.push({ id: s8(), x: last.x, y: to.y });
       }
       routedPoints.push(to);
     }
-    line.anchors = simplifyOrthogonalPoints([from, ...routedPoints]);
+    line.anchors = simplifyOrthogonalPoints([from, ...routedPoints], true);
     for (const anchor of line.anchors) {
       delete anchor.host;
       delete anchor.temp;

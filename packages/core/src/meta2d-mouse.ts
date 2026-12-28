@@ -1,7 +1,8 @@
 import { probe } from './perf/probe';
 import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, RuleStyle, InteractionMode } from './types';
 import type { PickRequestMessage } from './types';
-import { RuleStyleConfigs, RuleGapConfigs, VALID_TRANSITIONS } from './const';
+import { RuleStyleConfigs, RuleGapConfigs, MIN_SCALE_THRESHOLD, VALID_TRANSITIONS } from './const';
+import { resolveDragPosition } from './meta2d-service';
 import { Meta2d } from './meta2d';
 import { translatePens } from './meta2d-keyevent';
 import { loadDragImages } from './meta2d-message';
@@ -44,10 +45,9 @@ import {
 import { fileToBase64, s8, uploadFile } from './utils';
 import { DragAnchorType } from './workers/hover/const';
 
-/** 明确输入冻结原始坐标与视口，下一事件只能接在本次拾取确认之后。 */
-interface RuntimePointerInput {
-  event: MouseEvent;
-  handler: (this: Meta2d, event: MouseEvent) => void;
+/** 明确输入冻结原始坐标与视口，查询只读目标时不伪造鼠标事件。 */
+type PointerHandler = (this: Meta2d, event: MouseEvent) => void;
+type RuntimePointerInput = ({ event: MouseEvent; handler: PointerHandler } | { resolve: () => void }) & {
   pick: boolean;
   x: number;
   y: number;
@@ -57,8 +57,10 @@ interface RuntimePointerInput {
 
 /** 链式队列按事件顺序消费，连续输入不复制整队列或丢失移动增量。 */
 interface RuntimePointerQueue {
-  /** 运行输入与编辑触摸各自绑定开始时的模式，模式往返不能恢复旧手势。 */
+  /** 输入绑定开始时的模式，模式往返不能恢复旧手势。 */
   mode: Mode;
+  /** 编辑鼠标仅在按下坐标不确定时排队，确认后立即恢复普通编辑路径。 */
+  editorMouse?: boolean;
   first?: RuntimePointerInput;
   last?: RuntimePointerInput;
   current?: RuntimePointerInput;
@@ -101,7 +103,10 @@ export function cancelRuntimePointerEvents(this: Meta2d, cancelInteraction = tru
 /** 回放仍进入原来的图元与业务处理器，不能另建绕过原约束的操作入口。 */
 function replayRuntimePointer(this: Meta2d, state: RuntimePointerQueue, input: RuntimePointerInput): void {
   state.replaying = true;
-  try { input.handler.call(this, input.event); }
+  try {
+    if ('resolve' in input) input.resolve();
+    else input.handler.call(this, input.event);
+  }
   finally { state.replaying = false; }
 }
 
@@ -111,7 +116,7 @@ function drainRuntimePointers(this: Meta2d, state: RuntimePointerQueue): void {
     const input = state.first;
     if (!input) {
       // 触摸没有独立的悬停阶段，保留已确认按下的归属，直到释放或取消。
-      if (state.mode !== Mode.Edit || !this.mousedown) runtimePointers.delete(this);
+      if (state.editorMouse || state.mode !== Mode.Edit || !this.mousedown) runtimePointers.delete(this);
       return;
     }
     state.first = input.next;
@@ -121,8 +126,8 @@ function drainRuntimePointers(this: Meta2d, state: RuntimePointerQueue): void {
     if (input.pick) {
       state.current = input;
       state.requestId = ++runtimePointerRequestId;
-      // 冲刷较早悬停后再发本次位置；calc按同一消息通道确认，不在主线程重新遍历画布。
-      flushPick.call(this);
+      // 编辑按下直接取代未发出的悬停，运行与触摸仍保持原始事件顺序。
+      if (!state.editorMouse) flushPick.call(this);
       this.pendingPick = { x: input.x, y: input.y };
       try { flushPick.call(this, state.requestId); }
       catch (error) { cancelRuntimePointerEvents.call(this); throw error; }
@@ -132,22 +137,59 @@ function drainRuntimePointers(this: Meta2d, state: RuntimePointerQueue): void {
   }
 }
 
-/** 运行输入和编辑触摸等待真实拾取，普通编辑鼠标及中键视口手势沿原路径处理。 */
-export function deferRuntimePointer(this: Meta2d, e: MouseEvent, handler: RuntimePointerInput['handler'], pick = true, editorTouch = false): boolean {
-  const existing = runtimePointers.get(this);
-  const eligible = this.options.mode === Mode.Run || this.options.mode === Mode.Edit && (editorTouch || existing?.mode === Mode.Edit);
-  if (!eligible || existing?.replaying || (!existing && (!pick || e.button === 1))) return false;
-  e.preventDefault();
+/** 重用已确认的逻辑位置，避免停在同一目标上重复点击时再等待工作线程。 */
+function isEditorPickCurrent(this: Meta2d, x: number, y: number) {
+  const previous = this.editorPickPosition;
+  return !this.pendingPick && !!previous && this.confirmedEditorPickId === this.editorPickId &&
+    previous.x === x && previous.y === y;
+}
+
+/** 标尺、中键、正在绘图和已经确认的同坐标点击保持同步。 */
+function needsEditorPressPick(this: Meta2d, e: MouseEvent) {
+  if ((e.button !== 0 && e.button !== 2) || e.target !== this.topElement || !this.isConnected || !this.calcWorker ||
+    this.interactionStateMachine.state !== InteractionMode.None || rulerAxis.call(this, e.offsetX, e.offsetY)) return false;
   const scale = this.data.scale || 1;
-  const input: RuntimePointerInput = { event: captureRuntimePointer(e), handler, pick: pick && e.button !== 1,
-    x: (e.offsetX - this.data.x) / scale, y: (e.offsetY - this.data.y) / scale,
-    view: { x: this.data.x, y: this.data.y, scale: this.data.scale } };
-  const state: RuntimePointerQueue = existing || { replaying: false, mode: this.options.mode };
+  return !isEditorPickCurrent.call(this, (e.offsetX - this.data.x) / scale, (e.offsetY - this.data.y) / scale);
+}
+
+/** 选择和右键菜单共用同一条输入序列，晚到的工作线程结果不能插到后一次点击之后。 */
+function enqueuePointer(this: Meta2d, state: RuntimePointerQueue, input: RuntimePointerInput) {
   if (state.last) state.last.next = input;
   else state.first = input;
   state.last = input;
   runtimePointers.set(this, state);
   drainRuntimePointers.call(this, state);
+}
+
+/** 只读选取或宿主菜单在拾取完成后读取真实目标，回调不进入原生图元编辑或运行命令。 */
+export function withEditorPick(this: Meta2d, offsetX: number, offsetY: number, resolve: () => void) {
+  if (!this.isConnected || !this.calcWorker || this.options.mode !== Mode.Edit) return;
+  const scale = this.data.scale || 1;
+  const x = (offsetX - this.data.x) / scale, y = (offsetY - this.data.y) / scale;
+  const existing = runtimePointers.get(this);
+  if (!existing && isEditorPickCurrent.call(this, x, y)) return resolve();
+  const state = existing || { mode: Mode.Edit, editorMouse: true, replaying: false };
+  const pending = existing?.current;
+  const reuse = pending && !existing.first && pending.x === x && pending.y === y;
+  enqueuePointer.call(this, state, {
+    resolve, x, y, pick: !reuse, view: { x: this.data.x, y: this.data.y, scale: this.data.scale },
+  });
+}
+
+/** 运行和触摸按动作拾取。编辑鼠标只等待本次按下，期间排到的移动、释放和单击沿原处理器顺序消费。 */
+export function deferRuntimePointer(this: Meta2d, e: MouseEvent, handler: PointerHandler, pick = true, editorTouch = false): boolean {
+  const existing = runtimePointers.get(this);
+  if (existing?.replaying || (!existing && (!pick || e.button === 1))) return false;
+  const editorMouse = existing ? existing.editorMouse : this.options.mode === Mode.Edit && !editorTouch &&
+    handler === handleMouseDown && needsEditorPressPick.call(this, e);
+  if (this.options.mode !== Mode.Run && !(this.options.mode === Mode.Edit && (editorMouse || editorTouch || existing?.mode === Mode.Edit))) return false;
+  e.preventDefault();
+  const scale = this.data.scale || 1;
+  const input: RuntimePointerInput = { event: captureRuntimePointer(e), handler, pick: pick && e.button !== 1 && (!editorMouse || handler === handleMouseDown),
+    x: (e.offsetX - this.data.x) / scale, y: (e.offsetY - this.data.y) / scale,
+    view: { x: this.data.x, y: this.data.y, scale: this.data.scale } };
+  const state: RuntimePointerQueue = existing || { replaying: false, mode: this.options.mode, editorMouse };
+  enqueuePointer.call(this, state, input);
   return true;
 }
 
@@ -339,11 +381,14 @@ export class HoverTypeHandler {
 export function handleMouseDown(this: Meta2d, e: MouseEvent) {
   // 避免鼠标拖拽过程中移到外部导致事件中断等错误
   e.preventDefault();
-  // 按下前把合并中的拾取请求冲刷出去，避免 hover 比合并之前更旧（见 flushPick）
-  flushPick.call(this);
-  window.getSelection().removeAllRanges();
-  this.topElement.focus();
+  // 浏览器焦点只在原始按下阶段设置，计算线程回执不能抢走随后进入的输入框焦点。
+  const pending = runtimePointers.get(this);
+  if (!pending?.editorMouse || !pending.replaying) {
+    window.getSelection().removeAllRanges();
+    this.topElement.focus();
+  }
   if (deferRuntimePointer.call(this, e, handleMouseDown)) return;
+  flushPick.call(this);
 
   if (e.button === 0 && this.onContextMenu) {
     this.onContextMenu(e, false);
@@ -359,13 +404,19 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
   this.mousedown.offsetX = e.offsetX;
   this.mousedown.offsetY = e.offsetY;
 
-  // 中键只移动视口，不进入图元选择、连线或运行操作；运行页的禁止移动仍优先生效。
+  // 中键只移动视口，不进入图元选择、连线或运行操作。编辑和运行均遵守当前画布的平移开关。
   if (e.button === 1) {
-    if (this.interactionStateMachine.state === InteractionMode.None && !(this.options.mode === Mode.Run && this.data.disableTranslate)) {
+    if (this.interactionStateMachine.state === InteractionMode.None && !this.data.disableTranslate) {
       this.interactionStateMachine.transition(InteractionMode.CanvasTranslate);
     } else {
       this.mousedown = undefined;
     }
+    return;
+  }
+
+  // 标尺单击不改变当前选区，也不能触发标尺下方的手柄或图元。
+  if (this.interactionStateMachine.state === InteractionMode.None && handleGuidelineMouseDown.call(this, e)) {
+    this.mousedown = undefined;
     return;
   }
 
@@ -397,14 +448,6 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
 
   // 6. 处理图元选择
   handlePenSelection.call(this);
-
-  // dom图元点击事件冲突
-  if (e.target !== this.topElement) {
-    return;
-  }
-
-  // 7. 处理参考线
-  handleGuidelineMouseDown.call(this);
 }
 
 function handleEditAnchorDown(this: Meta2d): boolean {
@@ -828,10 +871,11 @@ function handleRightClickDown(this: Meta2d): void {
   }
 
   // 右键选中图元
-  if (this.hover) {
-    const found = this.activePens.findIndex((item: Pen) => item.id === this.hover.id);
+  const target = this.hover?.id && this.penMap.get(this.hover.id);
+  if (target) {
+    const found = this.activePens.findIndex((item: Pen) => item.id === target.id);
     if (found < 0) {
-      this.activePens = [this.penMap.get(this.hover.id)];
+      this.activePens = [target];
       this.calcWorker.postMessage({
         action: WorkerMessage.Active,
         pens: this.activePens,
@@ -998,45 +1042,52 @@ function isAncestor(penMap: Map<string, Pen>, ancestor: Pen, pen: Pen): boolean 
   return false;
 }
 
-/**
- * 处理参考线
- */
-function handleGuidelineMouseDown(this: Meta2d): void {
+/** 拾取只发生在编辑态的可见标尺上，原点交叉格不新增参考线。 */
+function rulerAxis(this: Meta2d, x: number, y: number) {
   const rule = this.options.rule;
-  if (!rule?.enable) {
-    return;
-  }
-  if (!this.mousedown) return;
+  if (this.options.mode !== Mode.Edit || !rule?.enable || x < 0 || y < 0) return;
+  const size = RuleStyleConfigs[rule.style || RuleStyle.Simple].ruleSize;
+  if (x > size && y <= size) return 'x';
+  if (y > size && x <= size) return 'y';
+}
 
-  const ruleSize = RuleStyleConfigs[rule.style || RuleStyle.Simple].ruleSize;
-  let pos = null;
-  let isVertical = null;
-  if (this.mousedown.offsetX > ruleSize && this.mousedown.offsetY <= ruleSize) {
-    pos = this.mousedown.x;
-    isVertical = true;
-  } else if (this.mousedown.offsetY > ruleSize && this.mousedown.offsetX <= ruleSize) {
-    pos = this.mousedown.y;
-    isVertical = false;
-  }
-
-  if (pos) {
-    const ruleGap = RuleGapConfigs.normal.minorInterval;
-    pos = Math.round(pos / ruleGap) * ruleGap;
-    const index = this.guideLines.findIndex((item) => item.pos === pos && item.isVertical === isVertical);
-    if (index >= 0) {
-      this.guideLines.splice(index, 1);
-    } else {
-      this.guideLines.push({ pos, isVertical });
+/** 标尺单击和拖动使用同一拾取范围。先命中五个屏幕像素内最近的现有标记，再取整到当前刻度。 */
+export function guideAt(this: Meta2d, x: number, y: number) {
+  const axis = rulerAxis.call(this, x, y);
+  if (!axis || this.interactionStateMachine.state !== InteractionMode.None) return;
+  const scale = this.data.scale || 1;
+  const gap = (scale < MIN_SCALE_THRESHOLD ? RuleGapConfigs.small : RuleGapConfigs.normal).minorInterval;
+  const isVertical = axis === 'x';
+  const position = ((isVertical ? x : y) - (this.data[axis] || 0)) / scale;
+  let distance = 5 / scale;
+  let existing: Meta2d['guideLines'][number] | undefined;
+  if (this.guideLinesVisible) {
+    for (const line of this.guideLines) {
+      if (line.isVertical !== isVertical) continue;
+      const delta = Math.abs(line.pos - position);
+      if (delta > distance) continue;
+      distance = delta;
+      existing = line;
     }
-    this.utilityWorker.postMessage({
-      action: WorkerMessage.RenderGuidelines,
-      guideLines: this.guideLines,
-    });
   }
+  const pos = Math.round(position / gap) * gap;
+  return { pos, isVertical, existing, gap };
+}
+
+/** 参考线按可见的最小刻度放置，平移后坐标零也是合法位置。再次点击相同刻度只移除该轴的线。 */
+function handleGuidelineMouseDown(this: Meta2d, e: MouseEvent) {
+  if (e.button !== 0 || e.target !== this.topElement) return false;
+  const hit = guideAt.call(this, e.offsetX, e.offsetY);
+  if (!hit) return false;
+  const { pos, isVertical, existing } = hit;
+  const lines = this.guideLines;
+  this.showGuideLines(true);
+  this.setGuideLines(existing ? lines.filter(line => line !== existing) : [...lines, { pos, isVertical }]);
+  return true;
 }
 
 export function handleClick(this: Meta2d, e: MouseEvent) {
-  if (deferRuntimePointer.call(this, e, handleClick)) return;
+  if ((e.target === this.topElement && rulerAxis.call(this, e.offsetX, e.offsetY)) || deferRuntimePointer.call(this, e, handleClick)) return;
   if (!this.hover || !this.hover.id) {
     return;
   }
@@ -1053,7 +1104,7 @@ export function handleClick(this: Meta2d, e: MouseEvent) {
 }
 
 export function handleDblclick(this: Meta2d, e: MouseEvent) {
-  if (deferRuntimePointer.call(this, e, handleDblclick)) return;
+  if ((e.target === this.topElement && rulerAxis.call(this, e.offsetX, e.offsetY)) || deferRuntimePointer.call(this, e, handleDblclick)) return;
   if (!this.hover || !this.hover.id) {
     return;
   }
@@ -1119,14 +1170,7 @@ export function requestPick(this: Meta2d, e: Pick<MouseEvent, 'offsetX' | 'offse
   });
 }
 
-/**
- * 立即派发挂起的拾取请求。
- *
- * `handleMouseDown` 完全依赖 `this.hover` / `this.hoverType`（由拾取回包异步填充，
- * 见 `meta2d-message.ts:302/344/421`），自己不重新拾取。合并若把拾取推迟一帧，
- * 「边移动边点击」时按下所用的 hover 就会比原来更旧一帧。按下时先冲刷，
- * 即可保证提交时机不晚于合并之前。
- */
+/** 普通悬停合并发送，编辑点击复用已确认的原坐标；明确输入单独等待完整回执。 */
 function flushPick(this: Meta2d, pointerRequestId?: number): void {
   const pos = this.pendingPick;
   this.pendingPick = undefined;
@@ -1145,7 +1189,9 @@ function flushPick(this: Meta2d, pointerRequestId?: number): void {
           ? this.drawingLineDragFrom
           : undefined
     : undefined;
-  this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom, pointerRequestId } satisfies PickRequestMessage);
+  const editorPickId = this.options.mode === Mode.Edit ? ++this.editorPickId : undefined;
+  if (editorPickId) this.editorPickPosition = pos;
+  this.calcWorker.postMessage({ action: WorkerMessage.Pick, x: pos.x, y: pos.y, connectFrom, pointerRequestId, editorPickId } satisfies PickRequestMessage);
 }
 
 /**
@@ -1712,6 +1758,7 @@ function handleAddCachesClick(this: Meta2d, point: Point): void {
 export function handleMouseLeave(this: Meta2d, e: MouseEvent): void {
   // 移出后从同一像素移回来，第一个 mousemove 不能被当成重复事件跳过（见 handleMouseMove）
   this.lastMove = undefined;
+  this.editorPickPosition = undefined;
   // 离场后的待执行拾取已失去指针归属，取消帧并释放坐标；帧编号零同样有效。
   this.pendingPick = undefined;
   if (this.pickFrame !== undefined) {
@@ -1739,8 +1786,8 @@ export function handleWheel(this: Meta2d, e: WheelEvent): void {
 
   // 缩放
   if (e.ctrlKey) {
-    // Run 模式下禁止缩放画布
-    if (this.options.mode === Mode.Run && this.data.disableScale) {
+    // 滚轮和工具栏共用文档的缩放开关，图表内部的滚轮事件仍由图表先处理。
+    if (this.data.disableScale) {
       return;
     }
     scaleCanvas.call(this, this.data.scale + calcWheelOffset.call(this, e), {
@@ -1750,8 +1797,7 @@ export function handleWheel(this: Meta2d, e: WheelEvent): void {
     return;
   }
 
-  // Run 模式下禁止平移画布
-  if (this.options.mode === Mode.Run && this.data.disableTranslate) {
+  if (this.data.disableTranslate) {
     return;
   }
 
@@ -1822,6 +1868,7 @@ function applyTranslate(this: Meta2d, dx: number, dy: number) {
  * 双指永远传参，这是个确定的判据；`mousedown` 是会在挂起期间变化的可变状态。
  */
 export function requestTranslate(this: Meta2d, e?: { x: number; y: number }) {
+  if (this.data.disableTranslate) return;
   if (!e) {
     this.pendingTranslate = { mode: 'abs' };
   } else {
@@ -1965,42 +2012,11 @@ export function dragPens(
     });
   }
 
-  let x = this.mousePos.x - this.mousedown.x;
-  let y = this.mousePos.y - this.mousedown.y;
-  if (this.mousePos.ctrlKey) {
-    x = 0;
-  }
-  if (this.mousePos.shiftKey) {
-    y = 0;
-  }
-
-  // 计算对齐参考线
-  const _x0 = x;
-  const _y0 = y;
-  const snap = this.snapToPen(x, y);
-  x -= snap.offsetX;
-  y -= snap.offsetY;
-
-  if (this.options.alignGrid) {
-    // 仅当没有吸附对齐时，才网格对齐
-    const gridSize = this.options.grid?.size || 20;
-
-    if (snap.offsetX === 0) {
-      // 使用图元左上角的 x 坐标对齐网格线
-      const targetX = this.activeBoundary.x + x;
-      const gridX = Math.round(targetX / gridSize) * gridSize;
-      const offset = targetX - gridX;
-      x -= offset;
-    }
-
-    if (snap.offsetY === 0) {
-      // 使用图元左上角的 y 坐标对齐网格线
-      const targetY = this.activeBoundary.y + y;
-      const gridY = Math.round(targetY / gridSize) * gridSize;
-      const offset = targetY - gridY;
-      y -= offset;
-    }
-  }
+  // 拖动中的对齐与抬起时的最终补偿共享同一坐标计算。
+  const resolved = resolveDragPosition.call(this, this.mousePos.x - this.mousedown.x, this.mousePos.y - this.mousedown.y,
+    this.mousePos.ctrlKey, this.mousePos.shiftKey);
+  let { x, y } = resolved;
+  const snap = resolved.snap;
   let lines: Pen[];
   let texts: Pen[];
   this.draggingPens.forEach((pen) => {
@@ -2090,46 +2106,10 @@ export function dragPensDone(
   }
   ensureBoundaryPivot.call(this);
 
-  let dx = e.x - this.mousedown.x;
-  let dy = e.y - this.mousedown.y;
-
-  // 修饰键读最后一次 mousemove 的 this.mousePos，与预览（dragPens）同源，而不是 mouseup 事件的：
-  // 两个时刻的修饰键状态可能不同（远程桌面尤其），读 mouseup 的会让提交与预览不一致（截图 14）。
-  const ctrlKey = this.mousePos ? this.mousePos.ctrlKey : e.ctrlKey;
-  const shiftKey = this.mousePos ? this.mousePos.shiftKey : e.shiftKey;
-  if (ctrlKey) {
-    dx = 0;
-  }
-  if (shiftKey) {
-    dy = 0;
-  }
-
-  // 最终落点与拖拽预览使用相同的吸附位移，保证图元锚点和连线端点坐标一致。
-  const snap = this.snapToPen(dx, dy);
-  dx -= snap.offsetX || 0;
-  dy -= snap.offsetY || 0;
-
-  // 网格对齐逻辑（与 dragPens 保持一致）
-  if (this.options.alignGrid) {
-    const gridSize = this.options.grid?.size || 20;
-
-    if (snap.offsetX === 0) {
-      // 使用图元左上角的 x 坐标对齐网格线
-      const targetX = this.activeBoundary.x + dx;
-      const gridX = Math.round(targetX / gridSize) * gridSize;
-      const offset = targetX - gridX;
-      dx -= offset;
-    }
-
-    if (snap.offsetY === 0) {
-      // 使用图元左上角的 y 坐标对齐网格线
-      const targetY = this.activeBoundary.y + dy;
-      const gridY = Math.round(targetY / gridSize) * gridSize;
-      const offset = targetY - gridY;
-      dy -= offset;
-    }
-  }
-
+  // 修饰键取最后一次移动的状态，远程桌面抬起时按键顺序改变也保持预览落点。
+  const modifiers = this.mousePos || e;
+  const { x: dx, y: dy } = resolveDragPosition.call(this, e.x - this.mousedown.x, e.y - this.mousedown.y,
+    modifiers.ctrlKey, modifiers.shiftKey);
 
   // 复制新增
   if (e.altKey) {
@@ -2625,14 +2605,14 @@ function handleTwoFingerGesture(this: Meta2d, event: TouchEvent): void {
 
   if (this.interactionStateMachine.state === InteractionMode.TouchScaling) {
     // 缩放手势
-    if (!(this.options.mode === Mode.Run && this.data.disableScale)) {
+    if (!this.data.disableScale) {
       const scale =
         Math.hypot(touches[0].pageX - touches[1].pageX, touches[0].pageY - touches[1].pageY) / this.initTouchDis;
       this.scale(this.initScale * scale, this.touchCenter);
     }
   } else if (this.interactionStateMachine.state === InteractionMode.TouchMoving) {
     // 平移手势
-    if (!(this.options.mode === Mode.Run && this.data.disableTranslate)) {
+    if (!this.data.disableTranslate) {
       const x = (touches[0].pageX + touches[1].pageX) / 2 - this.clientRect.x;
       const y = (touches[0].pageY + touches[1].pageY) / 2 - this.clientRect.y;
 

@@ -92,26 +92,31 @@ export const KeydownFns: { [key: string]: Function } = {
 };
 
 export function scaleUp(this: Meta2d, e: KeyboardEvent) {
+  if (this.data.disableScale) return;
   this.scale(this.data.scale + 0.1);
 }
 
 export function scaleDown(this: Meta2d, e: KeyboardEvent) {
+  if (this.data.disableScale) return;
   this.scale(this.data.scale - 0.1);
 }
 
 function fitWindowSize(this: Meta2d, e: KeyboardEvent) {
+  if (this.data.disableScale || this.data.disableTranslate) return;
   if ((e.code === 'Digit1' && e.shiftKey) || e.code === 'Numpad1') {
     this.fitView(true, 10);
   }
 }
 
 function resetView(this: Meta2d, e: KeyboardEvent) {
+  if (this.data.disableScale || this.data.disableTranslate) return;
   if ((e.code === 'Digit0' && e.shiftKey) || e.code === 'Numpad0') {
     this.fitView(1, 10, FitViewOrigin.Left);
   }
 }
 
 function scale(this: Meta2d, e: KeyboardEvent) {
+  if (this.data.disableScale) return;
   if ((e.code === 'Digit2' && e.shiftKey) || e.code === 'Numpad2') {
     scaleCanvas.call(this, 1.1, { x: this.clientRect.width / 2, y: this.clientRect.height / 2 });
     return;
@@ -589,7 +594,7 @@ function space(this: Meta2d, e: KeyboardEvent) {
     }
     return;
   }
-  if (this.interactionStateMachine.state === InteractionMode.None) {
+  if (!this.data.disableTranslate && this.interactionStateMachine.state === InteractionMode.None) {
     this.interactionStateMachine.transition(InteractionMode.CanvasTranslate);
   }
 }
