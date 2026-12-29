@@ -1031,6 +1031,16 @@ function onPatch(this: Meta2d, e: MessageEvent) {
         gifPens.push(pen);
       }
     }
+    // 大批插入时自动选择可能先于新增回声，按现有选区顺序换回正式图元，不重新触发选择。
+    if (e.data.add.length && this.activePens.length) {
+      for (let i = 0; i < this.activePens.length; i++) {
+        const previous = this.activePens[i];
+        const committed = this.penMap.get(previous.id);
+        if (!committed || previous === committed) continue;
+        if (previous.active) committed.active = true;
+        this.activePens[i] = committed;
+      }
+    }
   }
 
   if (this.tooltip?.active) {

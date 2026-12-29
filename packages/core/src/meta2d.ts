@@ -2555,7 +2555,8 @@ export class Meta2d extends HTMLElement {
       setTimeout(() => {
         if (!this.isConnected || this.connectionId !== connectionId || this.data !== document ||
             this.activePens !== pendingSelection || !pens.every((pen) => this.penMap.has(pen.id))) return;
-        this.active(pens);
+        // 单选沿用传入对象，计算线程已回写时应选中正式实例而非新增草稿。
+        this.active(pens.length === 1 ? [this.penMap.get(pens[0].id)] : pens);
         insertedSelection = this.activePens;
       }, 5);
 
