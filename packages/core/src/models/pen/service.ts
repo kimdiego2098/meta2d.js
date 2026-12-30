@@ -4,11 +4,11 @@ import { ControlPointType, expandRect, getRectOfPoints, Rect, rotateRect, transl
 import { BackgroundType, PatchFlag, PenCategory, TextAlign, TextVertical, TextWrap } from './const';
 import { Pen } from './pen';
 import { rotateVector } from '../../math';
-import { s8 } from '../../utils';
+import { hasText, s8 } from '../../utils';
 import { fontCacheSuffix } from '../../utils/font';
-import { Gradient } from './types';
+import { Gradient, IValue } from './types';
 import { GradientType, Align } from './const';
-import { defaultAnchorFns } from './handle';
+import { afterUpdateFns, beforeUpdateFns, defaultAnchorFns } from './handle';
 import { connectLine, getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
 import { AnchorMode, Mode, PlayState, type Options } from '../../types';
 import { t } from '../../locale';
@@ -80,7 +80,8 @@ export function canTransformSelection(pens: readonly Pen[] | undefined, options:
   // 多选变换共用一个框；有任一成员禁止该变换时，不能变换整个选区。
   let unlocked = false;
   for (const pen of pens) {
-    if (pen[key]) {
+    // 弹性容器按水平或垂直方向排版，旋转会使控制点与子图元布局脱节。
+    if (pen[key] || (!resize && isFlexContainer(pen))) {
       return false;
     }
     unlocked ||= !pen.locked;
@@ -168,6 +169,10 @@ export function patchClone(pen: Pen, props?: any) {
   if ('textAutoSize' in pen) {
     item.textAutoSize = pen.textAutoSize;
   }
+  // flex 原始尺寸记录随快照走，撤销 / 协作端重新布局时才能还原尺寸（记录可自校验，过期也不会误用）
+  if (pen.flexBasis) {
+    item.flexBasis = { ...pen.flexBasis };
+  }
   if (pen.fromArrowSize) {
     item.fromArrowSize = pen.fromArrowSize;
   }
@@ -179,6 +184,54 @@ export function patchClone(pen: Pen, props?: any) {
     return Object.assign(item, props);
   }
   return item;
+}
+
+/**
+ * setValue 队列的差量条目（见 Meta2d.valsToPens 的 partial）。
+ * 动几何时要带上 calc 维护网格 / 算脏区用的整套几何：取 patchClone 那组字段里**有值的** ——
+ * 没值的不带：calc 收到后自己 patchClone 一遍（缺的照样是 undefined，与原来等价）；render 是
+ * Object.assign，带上 undefined 反而会把它自己算出来的字段抹掉。
+ */
+export function partialPatchItem(pen: Pen, val: IValue, geometry: boolean, patchFlag: PatchFlag): Pen {
+  let item: Pen;
+  if (geometry) {
+    item = definedGeometry(pen, patchFlag);
+    // calc onPatch 的 Rect 分支要用（原来随整图元快照一起到）
+    pen.container && (item.container = pen.container);
+    pen.textBox && (item.textBox = pen.textBox);
+  } else {
+    item = { id: pen.id, type: pen.type, index: pen.index, interactive: pen.interactive, patchFlag } as Pen;
+  }
+  for (const k in val) {
+    if (k.indexOf('.') === -1) {
+      item[k] = pen[k];
+    } else {
+      // 'a.b' 由主线程 onPatch 用 setter 落到图元上（与整图元快照里的 pathVals 同一条路），这里只带本次的
+      (item.pathVals ??= {})[k] = val[k];
+    }
+  }
+  // render 只在 update 带 text 时重算文字行 / 文字框（整图元快照恒带 text）：改 fontSize / textAlign 等也要重排
+  if (pen.text != undefined) {
+    item.text = pen.text;
+  }
+  return item;
+}
+
+/** patchClone 那组字段里有值的（理由见 partialPatchItem） */
+export function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
+  const full = patchClone(pen, { patchFlag });
+  const item = {} as Pen;
+  for (const k in full) {
+    if (full[k] !== undefined) {
+      item[k] = full[k];
+    }
+  }
+  return item;
+}
+
+/** 插件图元的 beforeUpdate / afterUpdate、DOM 图元的 setElementStyle 一直按整图元快照工作 ⇒ 不走差量 */
+export function canPartialPatch(pen: Pen) {
+  return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
 }
 
 export function setBackgrounds(
@@ -368,19 +421,28 @@ export function createGradient(
 ): CanvasGradient {
   let gradient: CanvasGradient;
 
-  const x0 = x + w * gradientConfig.x0;
-  const y0 = y + h * gradientConfig.y0;
-  const x1 = x + w * gradientConfig.x1;
-  const y1 = y + h * gradientConfig.y1;
+  // 渐变参数均为可选，缺省时补默认值，避免 undefined 参与运算得到 NaN
+  const x0 = x + w * (gradientConfig.x0 ?? 0);
+  const y0 = y + h * (gradientConfig.y0 ?? 0);
+  const x1 = x + w * (gradientConfig.x1 ?? 0);
+  const y1 = y + h * (gradientConfig.y1 ?? 0);
 
   if (gradientConfig.type === GradientType.Radial) {
     const r = h > w ? h : w;
-    gradient = ctx.createRadialGradient(x0, y0, r * gradientConfig.r0, x0, y0, r * gradientConfig.r1);
+    // r0 默认 0，r1 默认整个区域
+    const r0 = Math.max(r * (gradientConfig.r0 ?? 0), 0);
+    const r1 = Math.max(r * (gradientConfig.r1 ?? 1), 0);
+    // createRadialGradient 遇到非有限值会直接抛错（如图元坐标/尺寸为 NaN），此时回退为不绘制的透明渐变
+    if (![x0, y0, r0, r1].every(Number.isFinite)) {
+      return ctx.createLinearGradient(0, 0, 0, 0);
+    }
+    gradient = ctx.createRadialGradient(x0, y0, r0, x0, y0, r1);
   } else {
     gradient = ctx.createLinearGradient(x0, y0, x1, y1);
   }
 
-  for (const item of gradientConfig.colorStops) {
+  // colorStops 为可选字段，缺省时按空数组处理
+  for (const item of gradientConfig.colorStops || []) {
     gradient.addColorStop(item.i, item.color);
   }
 
@@ -681,6 +743,22 @@ export function makePensId(pens: Pen[]) {
         .filter((id): id is string => !!id);
     }
 
+    // each 容器：模板 id、字段映射里按 id 指定的图元跟着换成新 id（按 tag 指定的不受影响）。
+    // 生成新对象，避免改到复制来源共享的配置
+    if (pen.each && (pen.each.template || pen.each.bindings?.length)) {
+      const each = { ...pen.each };
+      if (each.template) {
+        const template = penIds.get(each.template);
+        template ? (each.template = template) : delete each.template;
+      }
+      if (each.bindings) {
+        each.bindings = each.bindings.map((binding) =>
+          binding.penTag && penIds.has(binding.penTag) ? { ...binding, penTag: penIds.get(binding.penTag) } : binding,
+        );
+      }
+      pen.each = each;
+    }
+
     if (Array.isArray(pen.anchors)) {
       for (const pt of pen.anchors) {
         const connectedPen = penIds.get(pt.connectedPen);
@@ -940,6 +1018,11 @@ export function flipPen(
   });
 }
 
+/** 是否为启用了 flex 布局的容器图元 */
+export function isFlexContainer(pen?: Pen): boolean {
+  return !!pen && !!pen.container && pen.layout?.type === 'flex' && pen.category !== PenCategory.Line;
+}
+
 export function resizePen(
   penMap: Map<string, Pen>,
   activeBoundary: Rect,
@@ -1026,7 +1109,22 @@ export function resizePen(
 
   update?.push(patchClone(pen, { container: pen.container, patchFlag }));
 
-  if (pen.children) {
+  // 滚动容器：子图元保持自身尺寸，只跟着视口左上角平移；容器比内容小时由滚动查看
+  if (pen.children && isClipContainer(pen) && !isFlexContainer(pen)) {
+    const c = pen.container;
+    const dx = pen.x + pen.width * c.x - (oldPenRect.x + oldPenRect.width * c.x);
+    const dy = pen.y + pen.height * c.y - (oldPenRect.y + oldPenRect.height * c.y);
+    if (dx || dy) {
+      for (const id of pen.children) {
+        const child = penMap.get(id);
+        child && translatePen(penMap, child, dx, dy, beforeUpdate, update, patchFlag);
+      }
+    }
+    return;
+  }
+
+  // flex 容器的子图元保持自身尺寸，位置由调用方重新布局决定，这里不做等比缩放
+  if (pen.children && !isFlexContainer(pen)) {
     for (const id of pen.children) {
       const child = penMap.get(id);
       if (child) {
@@ -1166,7 +1264,7 @@ export function calcImageRect(pen: Pen, image: CanvasImageSource): Rect {
 
 /** 文字缺测与空串才表示无内容，运行绑定的数值零和布尔假仍须进入文字层。 */
 export function hasTextContent(pen: Pen) {
-  return pen.text != null && pen.text !== '';
+  return hasText(pen.text);
 }
 
 export function calcTextRect(pen: Pen) {
@@ -1590,6 +1688,45 @@ export function isEffectiveVisible(pen: Pen, penMap: Map<string, Pen>): boolean 
   }
 
   return true;
+}
+
+/** 是否会裁剪子孙的容器（滚动容器 / each 循环容器）：子孙只在容器视口内显示、可点击 */
+export function isClipContainer(pen?: Pen): boolean {
+  return !!pen && !!pen.container && (pen.type === 'scroll' || pen.type === 'each');
+}
+
+/** 容器视口：container 比例区域（画布绝对坐标） */
+export function getClipRect(pen: Pen) {
+  const c = pen.container;
+  return {
+    x: pen.x + pen.width * c.x,
+    y: pen.y + pen.height * c.y,
+    width: pen.width * c.width,
+    height: pen.height * c.height,
+  };
+}
+
+/**
+ * 滚动内容末端的留白：flex 布局的右 / 下内边距。
+ * 和网页滚动容器一样，滚到底 / 最右时最后一项后面也留出 padding，不贴着视口边缘
+ */
+export function getScrollEndPadding(pen: Pen) {
+  const p = pen.layout?.padding;
+  const [, right, bottom] = Array.isArray(p) ? p : [p, p, p, p];
+  return { right: right || 0, bottom: bottom || 0 };
+}
+
+/** 图元所有祖先裁剪容器的视口（由内到外）；没有时返回 undefined */
+export function getAncestorClipRects(pen: Pen, penMap: Map<string, Pen>) {
+  let rects: { x: number; y: number; width: number; height: number }[] | undefined;
+  let cur = pen.parentId ? penMap.get(pen.parentId) : undefined;
+  while (cur) {
+    if (isClipContainer(cur)) {
+      (rects || (rects = [])).push(getClipRect(cur));
+    }
+    cur = cur.parentId ? penMap.get(cur.parentId) : undefined;
+  }
+  return rects;
 }
 
 export function isEffectiveShowChild(pen: Pen, penMap: Map<string, Pen>): boolean {

@@ -1,8 +1,9 @@
 import { ChartPen, getColors, getFiniteNumericValue, getSeries } from './common';
 import { drawAxis } from './axis';
+import { animatedValues, ChartDrawEnv } from './animate';
 
 /** 绘制时的采样位置和显示策略不写入图元；没有视口倍率的矢量导出保留每个采样点。 */
-export interface LineChartOptions {
+export interface LineChartOptions extends ChartDrawEnv {
   steps?: string;
   sampleIndices?: readonly (readonly number[])[];
   viewportScale?: number;
@@ -18,6 +19,17 @@ export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen, options?
   const count = series.reduce((largest, row) => Math.max(largest, row.length), Math.max(pen.xAxisData?.length || 0, 1));
   const minimum = range.min ?? 0;
   const span = Math.max((range.max ?? 1) - minimum, Number.EPSILON);
+  // 仅绘制线程启用过渡时计算目标比例。导出和实时采样沿用逐点读取，避免复制整段历史。
+  let shownRatio: number[] | undefined;
+  if (options?.requestFrame && pen.id && pen.chartAnimation !== false) {
+    const target: number[] = [];
+    // 缺测点也要占位，否则后续系列会读到错误的采样比例。
+    for (const values of series) {
+      for (const item of values) target.push(((getFiniteNumericValue(item) ?? minimum) - minimum) / span);
+    }
+    shownRatio = animatedValues(pen, options, target, () => 0);
+  }
+  let offset = 0;
   const columns = Math.ceil(rect.width * (options?.viewportScale || 0));
   const showPoints = count <= 24;
   const xs: number[] = [], ys: number[] = [];
@@ -39,7 +51,8 @@ export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen, options?
     /** 横坐标始终使用原始采样序号，抽稀或对齐时间轴后也不挪动极值。 */
     const append = (index: number, value: number) => {
       const x = rect.x + (index + 0.5) * rect.width / count;
-      const y = rect.y + rect.height - (value - minimum) / span * rect.height;
+      const ratio = shownRatio ? shownRatio[offset + index] : (value - minimum) / span;
+      const y = rect.y + rect.height - ratio * rect.height;
       const last = ys.length - 1;
       if (step && !showPoints && last > 0 && y === ys[last] && y === ys[last - 1]) {
         xs[last] = x;
@@ -109,6 +122,7 @@ export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen, options?
       lastValue = value;
     }
     finishSegment();
+    offset += values.length;
     ctx.restore();
   }
 }

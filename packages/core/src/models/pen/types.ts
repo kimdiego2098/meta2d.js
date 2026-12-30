@@ -8,6 +8,129 @@ export interface ConnectLine {
   in?: boolean; // 默认方向：出
 }
 
+// 容器 flex 布局配置，语义参照 CSS flexbox 的子集
+export interface FlexLayout {
+  type: 'flex';
+  direction?: 'row' | 'column'; // 主轴方向，默认 row
+  justify?: 'start' | 'end' | 'center' | 'space-between' | 'space-around' | 'space-evenly'; // 主轴对齐，默认 start
+  align?: 'start' | 'end' | 'center' | 'stretch'; // 交叉轴对齐，默认 start
+  gap?: number; // 子图元间距（主轴方向）
+  padding?: number | [number, number, number, number]; // 内边距，数组顺序同 CSS：上 右 下 左
+  wrap?: boolean; // 是否换行，默认不换行
+  rowGap?: number; // 换行时行与行之间的间距，未设置时同 gap
+  alignContent?: 'start' | 'end' | 'center' | 'space-between' | 'space-around' | 'stretch'; // 多行在交叉轴上的分布，默认 start
+}
+
+// flex 容器中子图元自身的布局属性
+export interface FlexItem {
+  grow?: number; // 剩余空间分配比例，默认 0（不放大）
+  shrink?: number; // 空间不足时的收缩比例，默认 0（不收缩，保持图元固定尺寸）
+  alignSelf?: 'auto' | 'start' | 'end' | 'center' | 'stretch'; // 覆盖容器的 align，默认 auto
+}
+
+// 容器自适应设置：预览时屏幕比例与设计稿不同，按此分配多出来的空间（仅顶层容器生效）
+export interface PenFit {
+  left?: boolean; // 贴左
+  right?: boolean; // 贴右（同时开左、右 = 水平拉伸）
+  top?: boolean; // 贴上
+  bottom?: boolean; // 贴下（同时开上、下 = 垂直拉伸）
+  // 贴边后再向内偏移：绝对值小于 1 按扩展后画布尺寸的比例计算，否则按逻辑像素计算
+  leftOffset?: number;
+  rightOffset?: number;
+  topOffset?: number;
+  bottomOffset?: number;
+}
+
+// each 循环容器：字段映射，把 $item 上的字段写入模板内某个图元的属性
+export interface EachBinding {
+  penTag?: string; // 模板内图元的 tag（推荐）或 id；不填表示模板根图元
+  prop: string; // 要写入的图元属性，如 text、color、background、value、image
+  field: string; // 相对 $item 的路径，支持 'device.name'、'list.0.v'、'list[0].v'
+}
+
+// each 循环容器配置。排布复用容器自身的 layout（FlexLayout）
+export interface EachConfig {
+  template?: string; // 模板图元 id（容器唯一的子图元）
+  data?: Record<string, unknown>[]; // 数组数据，运行时由 setValue / 数据源写入
+  key?: string; // 唯一标识字段名，updateMode 为 merge 时按它合并数据
+  limit?: number; // 最多显示条数，0 / 不填表示不限制
+  offset?: number; // 起始下标
+  page?: number; // 分页器联动：页码，从 1 开始；和 pageSize 同时设置时优先于 offset / limit
+  pageSize?: number;
+  item?: {
+    width?: number; // 每项固定宽度
+    height?: number; // 每项固定高度
+    columns?: number; // 每行列数，优先于 width
+  };
+  bindings?: EachBinding[];
+  updateMode?: 'replace' | 'merge' | 'append' | 'prepend'; // 写入 data 时的更新方式，默认 replace
+  maxLength?: number; // append / prepend 时保留的最大条数
+}
+
+/**
+ * each 实例化渲染：不复制图元，render 按实例表把模板子树平移后各画一遍。
+ * 偏移相对模板根图元当前位置，模板跟着滚动平移时实例一起移动
+ */
+export interface EachInstance {
+  index: number; // 数据下标（$index）
+  dx: number;
+  dy: number;
+  props?: Record<string, Record<string, unknown>>; // 模板图元 id → 本项覆盖的属性（字段映射、模板表达式、状态动作）
+}
+
+export interface EachView {
+  template: string; // 模板根图元 id
+  // 第 1 项（模板根）未滚动时的位置。实例按它减去容器 scrollOffset 定位，不依赖模板根的实时坐标
+  x: number;
+  y: number;
+  items: EachInstance[]; // 编辑态不含第 1 项（模板自己显示）；无缝循环时末尾追加一份
+}
+
+/** each 悬停的实例图元：items 中的位置 + 模板图元 id */
+export interface EachHover {
+  k: number;
+  penId: string;
+}
+
+/** 实例视图对象（主线程）上的数据项信息 */
+export interface EachInstanceInfo {
+  eachId: string;
+  index: number; // $index
+  item: unknown; // $item
+}
+
+// 滚动容器配置（each 容器也可以带此配置实现滚动）
+export interface ScrollConfig {
+  direction?: 'vertical' | 'horizontal' | 'both'; // 手动滚动方向，默认 vertical
+  content?: {
+    auto?: boolean; // 按子图元外接矩形自动计算内容区，默认 true
+    width?: number;
+    height?: number;
+  };
+  scrollX?: number; // 当前滚动位置（像素），运行时状态
+  scrollY?: number;
+  wheel?: boolean; // 允许滚轮，默认 true
+  drag?: boolean; // 允许拖拽内容滚动，默认 false
+  scrollbar?: {
+    show?: 'always' | 'none';
+    size?: number;
+    color?: string;
+    trackColor?: string;
+    radius?: number;
+  };
+  autoplay?: {
+    enable?: boolean;
+    direction?: 'up' | 'down' | 'left' | 'right';
+    mode?: 'continuous' | 'step';
+    speed?: number; // px/s
+    step?: number | 'item' | 'page'; // step 模式每次滚动的距离
+    interval?: number; // step 模式每次停顿 ms
+    loop?: 'seamless' | 'restart' | 'alternate' | 'none';
+    pauseOnHover?: boolean;
+    resumeDelay?: number; // 手动滚动后恢复自动滚动的延迟 ms
+  };
+}
+
 // SetValue 方法参数类型
 export type IValue = { id?: string; tag?: string; [key: string]: any };
 
@@ -18,8 +141,9 @@ export type ValueOptions = {
   record?: boolean; // 是否记录编辑日志logAction或录制数据变化，以便数据回放
   /** 仅非录制的即时静默更新可共享本次整体替换的顶层数组。调用方及图元钩子须保证发布后不再改写数组或其成员。 */
   immutableArrays?: readonly string[];
-  /** 仅对即时设置生效。修改组合的可见性时保留各子项原来的显隐值，绘制仍受父级约束。 */
+  /** 组合默认保留子项自身的显隐值，绘制仍受父级约束。即时设置可传 false 一并改写子项。 */
   preserveChildVisibility?: boolean;
+  fromData?: boolean; // 内部使用：数据通信/模拟数据推送。编辑态也实时刷新，但不计入图纸修改
 };
 
 export type Dropdown = string | IValue;
@@ -73,6 +197,8 @@ export enum EventType {
   Change,
   Submit,
   Reset,
+  ScrollEnd, // 滚动容器 / each 容器滚动到底部（或最右）
+  LoopEnd, // 自动滚动完成一轮
 }
 
 export interface Bind {

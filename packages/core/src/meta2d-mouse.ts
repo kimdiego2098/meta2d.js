@@ -1,6 +1,7 @@
 import { probe } from './perf/probe';
+import { wheelScrollPenBy } from './models/container/scroll';
 import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, RuleStyle, InteractionMode } from './types';
-import type { PickRequestMessage } from './types';
+import type { GuideLine, PickRequestMessage } from './types';
 import { RuleStyleConfigs, RuleGapConfigs, MIN_SCALE_THRESHOLD, VALID_TRANSITIONS } from './const';
 import { resolveDragPosition } from './meta2d-service';
 import { Meta2d } from './meta2d';
@@ -17,8 +18,11 @@ import {
   EventType,
   getAllChildren,
   getAllPens,
+  getClipRect,
+  getFlexInsertLine,
   inputFns,
   InputMode,
+  isFlexContainer,
   isTinyPen,
   makePensId,
   mouseDownFns,
@@ -31,6 +35,7 @@ import {
   PenCategory,
   Point,
   pointInRect,
+  relayoutFlexContainers,
   resizePen,
   resizeRect,
   rotatePoint,
@@ -414,10 +419,23 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
     return;
   }
 
-  // 标尺单击不改变当前选区，也不能触发标尺下方的手柄或图元。
-  if (this.interactionStateMachine.state === InteractionMode.None && handleGuidelineMouseDown.call(this, e)) {
-    this.mousedown = undefined;
-    return;
+  // 标尺优先于下方的图元和控制点，已有参考线在松开时区分点击和拖动。
+  if (this.interactionStateMachine.state === InteractionMode.None && this.options.mode === Mode.Edit) {
+    if (handleGuidelineDragStart.call(this, e)) return;
+    if (handleGuidelineMouseDown.call(this, e)) {
+      this.mousedown = undefined;
+      return;
+    }
+  }
+
+  // 运行态：在开启拖拽的滚动容器上按下，记录起点（拖动内容滚动）
+  this.scrollDrag = undefined;
+  this.scrollDragMoved = false;
+  if (this.options.mode === Mode.Run && e.button === 0) {
+    const scrollPen = this.hover && this.findScrollContainer(this.hover);
+    if (scrollPen?.scroll?.drag) {
+      this.scrollDrag = { id: scrollPen.id, x: e.offsetX, y: e.offsetY, moved: false };
+    }
   }
 
   // 1. 连线中鼠标按下：新增锚点、完成连线等
@@ -456,7 +474,7 @@ function handleEditAnchorDown(this: Meta2d): boolean {
   }
 
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!canUsePenAnchors(pen)) {
+  if (!canUsePenAnchors(pen) || blockOccupiedPen.call(this, pen)) {
     return true;
   }
 
@@ -704,6 +722,8 @@ function persistDynamicAnchor(this: Meta2d): Point | undefined {
 /** 从当前悬浮锚点统一进入连线状态，并保存真实起点引用。 */
 function startDrawingLineFromHoverAnchor(this: Meta2d): boolean {
   if (!canConnectAnchor(this.hoverAnchor, true)) return true;
+  // 从锚点出线会修改起点图元的 connectedLines，被占用时同样拦截
+  if (blockOccupiedPen.call(this, this.hover?.id ? this.penMap.get(this.hover.id) : undefined)) return true;
   const anchor = persistDynamicAnchor.call(this);
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
   if (!canUsePenAnchors(pen) || !anchor) {
@@ -887,6 +907,19 @@ function handleRightClickDown(this: Meta2d): void {
 /**
  * 处理图元选择
  */
+/** 图元被其他协作者占用时拦截操作，并通知业务层提示；返回 true 表示已拦截。 */
+function blockOccupiedPen(this: Meta2d, pen: Pen | undefined): boolean {
+  const occupier = this.collaborate && pen && this.getPenOccupier(pen);
+  if (!occupier) {
+    return false;
+  }
+  this.emitter.emit('collaborate', {
+    type: 'occupied',
+    data: [{ pen, occupier }],
+  });
+  return true;
+}
+
 function handlePenSelection(this: Meta2d): void {
   // 编辑态 Alt+点击：直接选中鼠标下最上层的图元（不换成父图元，锁定的也能选）。
   // 放到松开时（handleDirectSelect）做：按下时仍按普通点击选，Alt+拖拽照旧复制当前选择 / 整个编组
@@ -925,7 +958,7 @@ function handlePenSelection(this: Meta2d): void {
   // Shift / Ctrl 多选
   if (this.mousedown.shiftKey || this.mousedown.ctrlKey) {
     const pen = this.penMap.get(hoverId);
-    if (!pen || !toggleActivePen.call(this, pen)) return;
+    if (!pen || blockOccupiedPen.call(this, pen) || !toggleActivePen.call(this, pen)) return;
   } else {
     // 单选
     if (this.options.mode === Mode.Run) {
@@ -956,6 +989,11 @@ function handlePenSelection(this: Meta2d): void {
     }
     const pen = this.penMap.get(hoverId);
     if (!pen) return;
+    if (blockOccupiedPen.call(this, pen)) {
+      // 被占用时清空原有选择，之后的拖动按框选处理（框选同样跳过被占用图元）
+      this.activePens.length && this.clearActive();
+      return;
+    }
     this.activePens = [pen];
 
     if (this.options.mode === Mode.Run) {
@@ -1007,7 +1045,7 @@ function toggleActivePen(this: Meta2d, pen: Pen): boolean {
 /** Alt+点击（按下到松开没有拖动）：选中按下时鼠标下最上层的图元；带 Shift / Ctrl 则加选或减选它 */
 function handleDirectSelect(this: Meta2d, e: { shiftKey?: boolean; ctrlKey?: boolean }) {
   const pen = this.penMap.get(this.directPenId);
-  if (!pen) {
+  if (!pen || blockOccupiedPen.call(this, pen)) {
     return;
   }
   if (e.shiftKey || e.ctrlKey) {
@@ -1040,6 +1078,28 @@ function isAncestor(penMap: Map<string, Pen>, ancestor: Pen, pen: Pen): boolean 
     parentId = penMap.get(parentId)?.parentId;
   }
   return false;
+}
+
+/** 刻度线步进对应的最小屏幕间距（px） */
+const RULE_LINE_MIN_GAP = 2;
+
+/**
+ * 根据缩放计算刻度线步进：取 1、2、5 × 10^n 中满足「步进 × 缩放 ≥ 最小屏幕间距」的最小整数
+ * 例：缩放 1 → 2，缩放 0.5 → 5，缩放 0.1 → 20，放大时最小为 1
+ */
+function getRuleLineStep(scale: number): number {
+  const minStep = RULE_LINE_MIN_GAP / scale;
+  if (minStep <= 1) return 1;
+  const unit = 10 ** Math.floor(Math.log10(minStep));
+  return [1, 2, 5, 10].find((factor) => factor * unit >= minStep) * unit;
+}
+
+/** 鼠标移入标尺时实时显示刻度线，位置变化时才通知 worker 重绘 */
+function updateRuleHoverLine(this: Meta2d, line?: GuideLine) {
+  const last = this.ruleHoverLine;
+  if (last?.pos === line?.pos && last?.isVertical === line?.isVertical) return;
+  this.ruleHoverLine = line;
+  this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, hoverLine: line });
 }
 
 /** 拾取只发生在编辑态的可见标尺上，原点交叉格不新增参考线。 */
@@ -1086,8 +1146,143 @@ function handleGuidelineMouseDown(this: Meta2d, e: MouseEvent) {
   return true;
 }
 
+/** 参考线抓取的屏幕距离容差（px） */
+const GUIDELINE_HIT_GAP = 4;
+
+/** 鼠标是否在标尺区域内（任意一条标尺） */
+function inRuleArea(this: Meta2d, pt: { offsetX?: number; offsetY?: number }): boolean {
+  const rule = this.options.rule;
+  const ruleSize = RuleStyleConfigs[rule?.style || RuleStyle.Simple].ruleSize;
+  return pt.offsetX <= ruleSize || pt.offsetY <= ruleSize;
+}
+
+/**
+ * 命中测试：返回鼠标附近的参考线
+ * - canvas 模式：画布任意位置靠近参考线即可命中
+ * - rule 模式：仅在参考线所属的标尺上命中（竖线在横向标尺，横线在纵向标尺）
+ */
+function hitGuideLine(this: Meta2d, pt: Point & { offsetX?: number; offsetY?: number }): GuideLine | undefined {
+  const rule = this.options.rule;
+  if (!rule?.enable || this.options.mode !== Mode.Edit || !this.guideLinesVisible || !this.guideLines.length) return;
+  // 标尺点击、拖动和宿主指针预览使用同一条最近标记，避免相邻像素产生不同结果。
+  if (inRuleArea.call(this, pt)) return guideAt.call(this, pt.offsetX, pt.offsetY)?.existing;
+  if (rule.guidelineDragMode === 'rule') return;
+  const scale = this.data.scale || 1;
+  let hit: GuideLine;
+  let minGap = GUIDELINE_HIT_GAP;
+  for (const line of this.guideLines) {
+    const gap = Math.abs(line.pos - (line.isVertical ? pt.x : pt.y)) * scale;
+    if (gap <= minGap) {
+      minGap = gap;
+      hit = line;
+    }
+  }
+  return hit;
+}
+
+/** 设置参考线的选中（active）或悬停（hover）状态，只有 target 为 true，其余清除；有变化时重绘 */
+function markGuideLine(this: Meta2d, key: 'active' | 'hover', target?: GuideLine): boolean {
+  if (!this.guideLinesVisible || !this.guideLines.length) return false;
+  let changed = false;
+  for (const line of this.guideLines) {
+    const value = line === target;
+    if (!!line[key] !== value) {
+      line[key] = value;
+      changed = true;
+    }
+  }
+  changed && this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: this.guideLines });
+  return changed;
+}
+
+/** 鼠标按下：命中参考线则进入拖动，否则取消参考线选中。返回 true 表示已处理，不再继续后续交互 */
+function handleGuidelineDragStart(this: Meta2d, e: MouseEvent): boolean {
+  const line = e.button === 0 && e.target === this.topElement ? hitGuideLine.call(this, this.mousedown) : undefined;
+  if (!line) {
+    markGuideLine.call(this, 'active');
+    return false;
+  }
+  // 按下时不选中：已选中的拖动保持选中色，未选中的拖动显示悬停色；点击未移动时在松手后选中
+  !line.active && markGuideLine.call(this, 'active');
+  updateRuleHoverLine.call(this, undefined);
+  updateGuidelineCursor.call(this, line);
+  // 连续两次拖到同一点是两个独立手势，不能复用上次移动去重记录。
+  this.lastMove = undefined;
+  // 拖动期间只替换命中的一项，整次手势复用同一份预览数组。
+  const preview = { ...line };
+  this.draggingGuideLine = { line, preview, lines: this.guideLines.map(item => item === line ? preview : item),
+    moved: false, fromRule: inRuleArea.call(this, this.mousedown) };
+  return true;
+}
+
+/** 拖动中：按缩放步进更新参考线位置 */
+function handleGuidelineDragMove(this: Meta2d, pos: Point) {
+  const { preview, lines } = this.draggingGuideLine;
+  const step = getRuleLineStep(this.data.scale || 1);
+  const next = Math.round((preview.isVertical ? pos.x : pos.y) / step) * step;
+  if (next === preview.pos) return;
+  preview.pos = next;
+  this.draggingGuideLine.moved = true;
+  this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: lines });
+}
+
+/**
+ * 拖动结束，以下情况删除参考线：
+ * 1. 标尺上点击参考线且未移动（保持原来的点击切换行为）
+ * 2. 从画布开始拖动，在标尺区域内松手（拖回标尺）
+ * 3. 参考线被拖到垂直方向的标尺内（竖线进入左侧标尺 / 横线进入顶部标尺）
+ */
+function handleGuidelineDragEnd(this: Meta2d, e: MouseEvent) {
+  const { line, preview, lines, moved, fromRule } = this.draggingGuideLine;
+  this.draggingGuideLine = undefined;
+
+  const rule = this.options.rule;
+  const ruleSize = RuleStyleConfigs[rule?.style || RuleStyle.Simple].ruleSize;
+  const scale = this.data.scale || 1;
+  const screenPos = preview.pos * scale + (line.isVertical ? this.data.x : this.data.y);
+  // 松手时 target 可能是 DOM 图元，offsetX/Y 不可靠，按顶层元素位置换算
+  const rect = this.topElement.getBoundingClientRect();
+  const upInRule = inRuleArea.call(this, { offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top });
+  const remove =
+    (!moved && fromRule) || (moved && !fromRule && upInRule) || (moved && screenPos <= ruleSize);
+  if (remove) {
+    this.setGuideLines(this.guideLines.filter((item) => item !== line));
+  } else if (moved) {
+    // 拖动只在松手时提交一次，去重后同步宿主的列表与撤销记录。
+    if (preview.pos !== line.pos) this.setGuideLines(lines);
+  } else {
+    // 画布上点击参考线且未移动：选中
+    markGuideLine.call(this, 'active', line);
+  }
+}
+
+/** 悬停到参考线上时切换为调整光标并显示悬停色，离开后恢复 */
+function updateGuidelineCursor(this: Meta2d, line?: GuideLine) {
+  if (!line && !this.guideLineCursor) return;
+  markGuideLine.call(this, 'hover', line);
+  if (line) {
+    this.topElement.style.cursor = line.isVertical ? 'col-resize' : 'row-resize';
+    this.guideLineCursor = true;
+  } else if (this.guideLineCursor) {
+    this.topElement.style.cursor = 'default';
+    this.guideLineCursor = false;
+  }
+}
+
+/** 删除选中的参考线（Delete / Backspace），返回是否删除 */
+export function deleteActiveGuideLine(this: Meta2d): boolean {
+  if (!this.options.rule?.enable || !this.guideLinesVisible || !this.guideLines.some((line) => line.active)) return false;
+  this.setGuideLines(this.guideLines.filter((line) => !line.active));
+  return true;
+}
+
 export function handleClick(this: Meta2d, e: MouseEvent) {
   if ((e.target === this.topElement && rulerAxis.call(this, e.offsetX, e.offsetY)) || deferRuntimePointer.call(this, e, handleClick)) return;
+  // 刚拖动滚动过容器内容，这次松手不算点击
+  if (this.scrollDragMoved) {
+    this.scrollDragMoved = false;
+    return;
+  }
   if (!this.hover || !this.hover.id) {
     return;
   }
@@ -1246,6 +1441,48 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
   // 同时保存画布坐标和屏幕坐标，放大镜截图需要使用未经过画布变换的屏幕坐标。
   this.mousePos.offsetX = e.offsetX;
   this.mousePos.offsetY = e.offsetY;
+
+  // 拖动滚动容器内容：移动超过 3px 才算拖动，之后松手不触发点击
+  const drag = this.scrollDrag;
+  if (drag && e.buttons & 1) {
+    let dx = e.offsetX - drag.x;
+    let dy = e.offsetY - drag.y;
+    if (drag.moved || Math.abs(dx) + Math.abs(dy) > 3) {
+      drag.moved = true;
+      drag.x = e.offsetX;
+      drag.y = e.offsetY;
+      const direction = this.penMap.get(drag.id)?.scroll?.direction || 'vertical';
+      direction === 'vertical' && (dx = 0);
+      direction === 'horizontal' && (dy = 0);
+      const scale = this.data.scale || 1;
+      // 内容跟着鼠标走，滚动方向与拖动方向相反
+      this.scrollPenBy(drag.id, -dx / scale, -dy / scale);
+      return;
+    }
+  }
+
+  // 拖动参考线中，不处理其他交互
+  if (this.draggingGuideLine) {
+    if (e.buttons & 1) {
+      handleGuidelineDragMove.call(this, pos);
+    } else {
+      // 在画布外松开左键时收不到 mouseup，回到画布后按松手处理
+      handleGuidelineDragEnd.call(this, e);
+      this.mousedown = undefined;
+    }
+    return;
+  }
+
+  // 悬停在已有参考线上时显示调整光标，并隐藏实时刻度线（此时点击为抓取而不是新增）
+  const onTop = e.target === this.topElement && !e.buttons && this.interactionStateMachine.state === InteractionMode.None;
+  const hoverGuideLine = onTop ? hitGuideLine.call(this, pos) : undefined;
+  updateGuidelineCursor.call(this, hoverGuideLine);
+
+  // 标尺实时刻度线：仅在画布顶层元素上且未按下鼠标时显示（offsetX/Y 只有相对顶层元素才准确）
+  const tick = onTop && !hoverGuideLine && this.guideLinesVisible ? guideAt.call(this, e.offsetX, e.offsetY) : undefined;
+  updateRuleHoverLine.call(this, tick ? { isVertical: tick.isVertical, pos: tick.pos } : undefined);
+  // 标尺与参考线已经占用这次悬停，不能再用下方图元的异步拾取覆盖其光标。
+  if (hoverGuideLine || tick) return;
 
   switch (this.interactionStateMachine.state) {
     case InteractionMode.DrawingLineReady:
@@ -1514,6 +1751,19 @@ export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
   e.preventDefault();
   if (deferRuntimePointer.call(this, e, handleMouseUp)) return;
 
+  // 拖动滚动结束：拖动过就屏蔽随后的 click
+  if (this.scrollDrag) {
+    this.scrollDragMoved = this.scrollDrag.moved;
+    this.scrollDrag = undefined;
+  }
+
+  // 参考线拖动结束
+  if (this.draggingGuideLine) {
+    handleGuidelineDragEnd.call(this, e);
+    this.mousedown = undefined;
+    return;
+  }
+
   // 松手前把挂起的平移落地。mousedown 一清空，abs 模式就算不出位移了（见 flushTranslate），
   // 不冲刷的话拖拽的最后一帧位移会被丢掉。
   flushTranslate.call(this);
@@ -1765,6 +2015,26 @@ export function handleMouseLeave(this: Meta2d, e: MouseEvent): void {
     cancelAnimationFrame(this.pickFrame);
     this.pickFrame = undefined;
   }
+  updateRuleHoverLine.call(this, undefined);
+  // 拖动参考线时保留调整光标
+  !this.draggingGuideLine && updateGuidelineCursor.call(this, undefined);
+}
+
+/**
+ * 滚动会移动容器的子图元 ⇒ onPatch 发现 hover 图元几何变了就清空 hover，等下一帧重新拾取（worker 往返）。
+ * 连续滚轮时，这段空档里的事件拿不到 hover，会落到画布平移上。
+ * 空档里沿用上一次滚动的容器：鼠标仍在它的视口内才算
+ */
+function lastWheelScrollPen(this: Meta2d, e: WheelEvent) {
+  const pen = this.wheelScrollId ? this.penMap.get(this.wheelScrollId) : undefined;
+  if (!pen?.container || pen.visible === false || this.hover) {
+    return;
+  }
+  const pos = this.toLogicalMouse(e);
+  const view = getClipRect(pen);
+  if (pos.x >= view.x && pos.x <= view.x + view.width && pos.y >= view.y && pos.y <= view.y + view.height) {
+    return pen;
+  }
 }
 
 export function handleWheel(this: Meta2d, e: WheelEvent): void {
@@ -1783,6 +2053,29 @@ export function handleWheel(this: Meta2d, e: WheelEvent): void {
 
   e.preventDefault();
   e.stopPropagation();
+
+  // 滚动容器 / each 容器：滚轮滚动容器内容，滚到边界也不放行给画布（按住 Ctrl 仍是缩放画布）
+  if (!e.ctrlKey) {
+    const scrollPen = (this.hover && this.findScrollContainer(this.hover)) || lastWheelScrollPen.call(this, e);
+    if (scrollPen && scrollPen.scroll?.wheel !== false) {
+      this.wheelScrollId = scrollPen.id;
+      // deltaMode 1 为按行滚动，换算成像素
+      const unit = e.deltaMode === 1 ? 16 : 1;
+      let dx = (e.shiftKey ? e.deltaY : e.deltaX) * unit;
+      let dy = (e.shiftKey ? 0 : e.deltaY) * unit;
+      const direction = scrollPen.scroll?.direction || 'vertical';
+      if (direction === 'vertical') {
+        dx = 0;
+      } else if (direction === 'horizontal') {
+        dx = dx || dy;
+        dy = 0;
+      }
+      // 屏幕像素换算成画布坐标
+      const scale = this.data.scale || 1;
+      wheelScrollPenBy.call(this, scrollPen, dx / scale, dy / scale);
+      return;
+    }
+  }
 
   // 缩放
   if (e.ctrlKey) {
@@ -1943,7 +2236,7 @@ export function selectPensDone(this: Meta2d, e: { x: number; y: number }) {
       pen.ey = pen.y + pen.height;
     }
 
-    if (pen.parentId || pen.locked || pen.visible === false || isTinyPen(pen)) {
+    if (pen.parentId || pen.locked || pen.visible === false || isTinyPen(pen) || (this.collaborate && this.getPenOccupier(pen))) {
       continue;
     }
 
@@ -2060,6 +2353,7 @@ export function dragPens(
     lines,
     texts,
     lineNodes: Array.from(lineNodeMap.values()),
+    insertLine: getDragInsertLine.call(this, x, y),
   });
   if (lines?.length) {
     this.calcWorker.postMessage({
@@ -2073,6 +2367,26 @@ export function dragPens(
   this.calcWorker.postMessage({ action: WorkerMessage.DragOver, pens: this.draggingPens, x, y });
 
   loadDragImages.call(this, this.draggingPens);
+}
+
+/**
+ * 拖动经过 flex 容器时的插入位置指示线（与松手后 translatePens 的排序判定一致）。
+ * dropPen 由 calc 的 DragOver 回传，可能滞后一帧；只有松手后确实会落进该容器的图元
+ * （无父图元，或本来就在该容器内）才显示，否则松手后并不会插入，指示会误导。
+ */
+function getDragInsertLine(this: Meta2d, dx: number, dy: number) {
+  const dock = this.dropPen && this.penMap.get(this.dropPen.id);
+  const boundary = this.activeBoundary;
+  if (!isFlexContainer(dock) || !boundary) {
+    return;
+  }
+  if (!this.activePens.every((pen) => !pen.parentId || pen.parentId === dock.id)) {
+    return;
+  }
+  return getFlexInsertLine(this.penMap, dock, new Set(this.activePens.map((pen) => pen.id)), {
+    x: boundary.x + boundary.width / 2 + dx,
+    y: boundary.y + boundary.height / 2 + dy,
+  });
 }
 
 /** snapToPen 要读选中框的 pivot；选中框本身不一定带（没旋转过的就没有），拖动前补一个中心点 */
@@ -2137,7 +2451,7 @@ export function dragPensDone(
     return;
   }
 
-  translatePens.call(this, dx, dy, true);
+  translatePens.call(this, dx, dy, true, true);
 
   if (this.dropPen) {
     this.calcWorker.postMessage({
@@ -2280,7 +2594,21 @@ export function resizePens(this: Meta2d, logAction?: boolean) {
     );
   }
 
+  // flex 布局：被缩放的 flex 容器（含后代中的）每帧重新排子图元；
+  // 选中图元自身位于 flex 容器内时，只在松手时重新布局，避免拖动过程中图元跳离控制框
+  const flexContainers: Pen[] = update.map((pen) => this.penMap.get(pen.id)).filter(isFlexContainer);
+  if (logAction) {
+    this.activePens.forEach((pen) => pen.parentId && flexContainers.push(this.penMap.get(pen.parentId)));
+  }
+  relayoutFlexContainers(this.penMap, flexContainers, beforeUpdate, update, PatchFlag.Active | PatchFlag.Rect);
+
   updateTransformedConnectedLines.call(this, beforeUpdate, update);
+
+  if (logAction && this.lastBeforeUpdate && this.lastBeforeUpdate !== beforeUpdate) {
+    // 撤销用的是首帧快照；松手时才移动的兄弟图元及其连线不在其中，补进去（此刻它们仍是操作前的状态）
+    const recorded = new Set(this.lastBeforeUpdate.map((pen) => pen.id));
+    beforeUpdate.forEach((pen) => !recorded.has(pen.id) && this.lastBeforeUpdate.push(pen));
+  }
 
   this.patch(undefined, undefined, beforeUpdate, update);
   this.updateController();
@@ -2325,7 +2653,7 @@ export function resizePens(this: Meta2d, logAction?: boolean) {
  * 节点变换会改变其锚点的实际画布坐标，连线端点必须在节点变换完成后重新计算。
  * 连线文字也依赖路径位置，因此需要和连线一起生成 before/update 快照，保证撤销和协作状态完整。
  */
-function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], update: Pen[]) {
+export function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], update: Pen[]) {
   const beforeUpdateMap = new Map(beforeUpdate.map((pen) => [pen.id, pen]));
   const updateMap = new Map(update.map((pen) => [pen.id, pen]));
   const connectedLineIds = new Set<string>();
@@ -2402,11 +2730,13 @@ export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {
     }
     activePens.push(patchClone(item, { textBox: item.textBox }));
   });
+  // 选中图元在 flex 容器内时松手会重新布局，图元可能已离开控制框，不传 activeBoundary 让 calc 按最新位置重算
+  const inFlex = this.activePens.some((pen) => pen.parentId && isFlexContainer(this.penMap.get(pen.parentId)));
   this.calcWorker.postMessage({
     action: WorkerMessage.Active,
     calcBoundary: true,
     pens: activePens,
-    activeBoundary: this.activeBoundary,
+    activeBoundary: inFlex ? undefined : this.activeBoundary,
   });
 
   this.lastBeforeUpdate = undefined;

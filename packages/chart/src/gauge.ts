@@ -1,5 +1,6 @@
 import type { Meta2d, Pen } from '@meta2d/core';
 import { ChartPen, getColors } from './common';
+import { animatedValues, ChartDrawEnv } from './animate';
 
 type TimerHandle = ReturnType<typeof setInterval>;
 const clockTimers = new Map<string, TimerHandle>();
@@ -93,7 +94,7 @@ function drawArc(ctx: CanvasRenderingContext2D, x: number, y: number, radius: nu
 }
 
 /** 绘制 1.0 风格的仪表盘和时钟。 */
-export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
+export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen, env?: ChartDrawEnv) {
   const width = Math.max(1, finite(pen.width, 1));
   const height = Math.max(1, finite(pen.height, 1));
   const centerX = finite(pen.x, 0) + width / 2;
@@ -110,10 +111,13 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const scale = Math.max(0.1, finite((pen.calculative as { scale?: number } | undefined)?.scale, 1));
   const colors = getColors(pen);
   const backgroundWidth = Math.max(2, radius / 10);
-  // 绑定尚未取得有效读数时保留量程与刻度，不把指针放在最小值上。
+  // 缺测只显示量程，时钟按实际时间跳动。仪表弧和指针共用同一帧的读数。
   const hasValue = typeof pen.value === 'number' && Number.isFinite(pen.value);
-  const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
-  const valueRatio = safeMax > min ? (value - min) / (safeMax - min) : 0;
+  const targetValue = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
+  const shownValue = hasValue && !pen.isClock && env?.requestFrame && pen.id && pen.chartAnimation !== false
+    ? animatedValues(pen, env, [targetValue], () => min)[0]
+    : targetValue;
+  const valueRatio = Math.min(1, Math.max(0, (shownValue - min) / (safeMax - min)));
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -214,7 +218,13 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const clockText = `${String(Math.floor(finite(pen.hourvalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.minutevalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.secondvalue, 0))).padStart(2, '0')}`;
-  const valueText = `${hasValue ? pen.value : '—'} ${pen.unit || ''}`.trim();
+  // 仅过渡帧限制小数位，终态显示原始读数，保留超量程数值和精度。
+  let displayValue = hasValue ? pen.value : '—';
+  if (hasValue && shownValue !== targetValue) {
+    const decimals = Math.min(3, (String(pen.value).split('.')[1] || '').length);
+    displayValue = Number(shownValue.toFixed(decimals));
+  }
+  const valueText = `${displayValue} ${pen.unit || ''}`.trim();
   // 带底部名称的仪表在末端刻度与名称之间显示读数，长单位与负值按可用宽度收窄。
   const caption = pen.text && Number(pen.textTop) >= 0.85;
   if (pen.isClock) ctx.fillText(clockText, centerX, centerY + radius * 0.4);

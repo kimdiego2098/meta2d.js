@@ -662,6 +662,25 @@ function onPickLinePosition(e: MessageEvent) {
   self.postMessage({ action: WorkerMessage.PickLinePosition, id: e.data.id, point });
 }
 
+/**
+ * each 容器只能有一个模板子图元：
+ * - 还没有模板：只允许拖入 1 个图元（从图库拖入时 pens 为空，按 1 个算）；
+ * - 已有模板：只允许在容器内拖动模板本身，其他图元不能拖入。
+ */
+function canDropIntoEach(each: Pen, pens?: Pen[]) {
+  const hasTemplate = each.children?.some((id) => penMap.has(id));
+  if (!pens?.length) {
+    return !hasTemplate;
+  }
+  // 拖动的最外层图元（draggingPens 里带着子孙，父级也在拖动列表里的不算）
+  const ids = new Set(pens.map((p) => p.id));
+  const roots = pens.filter((p) => !p.parentId || !ids.has(p.parentId));
+  if (hasTemplate) {
+    return roots.every((p) => p.parentId === each.id);
+  }
+  return roots.length === 1;
+}
+
 function onDragOver(e: MessageEvent) {
   if (e.data.x == undefined) {
     dockPen = undefined;
@@ -677,6 +696,9 @@ function onDragOver(e: MessageEvent) {
       if (i > -1) {
         pen = undefined;
       }
+    }
+    if (pen?.type === 'each' && !canDropIntoEach(pen, e.data.pens)) {
+      pen = undefined;
     }
 
     dockPen = pen;
@@ -724,6 +746,20 @@ function onPatch(e: MessageEvent) {
   if (e.data.update) {
     newPens.push(...e.data.update);
   }
+  // 滚动容器内的图元增删 / 动了几何：内容范围变了，滚动条长度和位置都会变 ⇒ 整个容器一起重画
+  // （必须在下面删除 penMap 之前找祖先）
+  const scrollContainers = new Map<string, Pen>();
+  const collectScrollContainer = (pen: Pen) => {
+    for (let p = penMap.get(pen.parentId); p; p = p.parentId ? penMap.get(p.parentId) : undefined) {
+      if ((p.type === 'scroll' || p.type === 'each') && p.container) {
+        scrollContainers.set(p.id, p);
+      }
+    }
+  };
+  e.data.add?.forEach(collectScrollContainer);
+  e.data.remove?.forEach(collectScrollContainer);
+  e.data.update?.forEach((pen: Pen) => pen.patchFlag & PatchFlag.Rect && collectScrollContainer(penMap.get(pen.id) || pen));
+  scrollContainers.forEach((pen) => newPens.push(pen));
   if (e.data.remove) {
     for (const pen of e.data.remove) {
       penMap.delete(pen.id);
@@ -963,6 +999,8 @@ function onPatch(e: MessageEvent) {
         p[key] = pen[key];
       }
     }
+    // 文字区域跟随几何用：应用前的位置和尺寸
+    const old = { x: _pen.x, y: _pen.y, width: _pen.width, height: _pen.height };
     Object.assign(_pen, p);
     // patchClone 只保留几何和绘制字段，动画配置需要单独同步到 calc Worker。
     if ('animations' in pen) {
@@ -984,6 +1022,18 @@ function onPatch(e: MessageEvent) {
     if (pen.textBox) {
       textBoxs[pen.id] = pen.textBox;
       textBoxs[pen.id].index = pen.index;
+      markTextBoxsDirty();
+    } else if (pen.patchFlag & PatchFlag.Rect && textBoxs[pen.id]) {
+      // 动了几何但没带文字区域（如组合 / 容器的子图元跟着平移）：缓存的文字区域还停在旧位置，
+      // 算选中框、脏区时会把旧位置并进来 ⇒ 只平移时跟着平移，尺寸变了先删掉，等 render 重新回报
+      const tb = textBoxs[pen.id];
+      if (old.width === _pen.width && old.height === _pen.height) {
+        const dx = _pen.x - old.x;
+        const dy = _pen.y - old.y;
+        textBoxs[pen.id] = { ...tb, x: tb.x + dx, y: tb.y + dy, ex: tb.ex + dx, ey: tb.ey + dy };
+      } else {
+        delete textBoxs[pen.id];
+      }
       markTextBoxsDirty();
     }
 
@@ -1137,8 +1187,12 @@ function onImageFetched(e: MessageEvent) {
 function onTextOutside(e: MessageEvent) {
   for (const id in e.data.textBoxs) {
     const pen = penMap.get(id);
-    // 图元删除后的在途测量不再拥有几何，不能留下孤立文字框或中断计算线程。
-    if (!pen) continue;
+    // 删除后的迟到测量只清除旧边界，坐标零仍然是有效的文字位置。
+    if (!pen) {
+      delete textBoxs[id];
+      markTextBoxsDirty();
+      continue;
+    }
     if (e.data.textBoxs[id].x !== undefined) {
       textBoxs[id] = e.data.textBoxs[id];
       textBoxs[id].index = pen.index;

@@ -3,6 +3,10 @@ import { RuleConfig, RuleStyle } from '../types';
 export const RuleTextCorlor = '#555'; // 标尺刻度文字颜色
 export const RuleLineColor = '#aaa'; // 标尺刻度线颜色
 export const GuideLineColor = '#1383bb'; // 设计参考线与红色报警状态采用不同颜色
+export const GuideLineHoverColor = '#ED4F2F'; // 鼠标移入参考线、未选中直接拖动时的颜色
+export const GuideLineActiveColor = '#4583ff'; // 参考线选中、选中后拖动时的颜色
+export const RuleHoverTextColor = '#FF8870'; // 实时刻度线的刻度值文字颜色
+export const RuleAreaColor = '#4583ff33'; // 标尺区域高亮颜色
 
 export const RuleStyleConfigs: Record<RuleStyle, RuleConfig> = {
   [RuleStyle.Simple]: {
@@ -18,14 +22,15 @@ export const RuleStyleConfigs: Record<RuleStyle, RuleConfig> = {
     textTop: 2,
   },
   [RuleStyle.Adaptive]: {
-    ruleSize: 24,
-    minorStartPos: 18,
-    minorEndPos: 24,
-    textTop: 2,
+    ruleSize: 20,
+    minorStartPos: 14,
+    minorEndPos: 20,
+    textTop: 4,
+    lineWidth: 1.5,
   },
 };
 
-export const GridColor = '#e7e7e7'; // 网格颜色
+export const GridColor = '#262D3A'; // 网格颜色
 
 export const MIN_SCALE_THRESHOLD = 0.3;
 

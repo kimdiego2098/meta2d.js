@@ -1,3 +1,4 @@
+import type { DynamicComponentDef } from '../dynamic/runtime';
 import { Gradient, Pen, Point, Trigger, VectorGeom } from '../models';
 
 export interface Meta2dData {
@@ -31,7 +32,11 @@ export interface Meta2dData {
 
   initJs?: string;
 
+  dynamicComponents?: Record<string, DynamicComponentDef>;
+
   layoutBoxs?: Layout[];
+  // 仅运行时：fillView 扩展后的背景绘制范围（逻辑坐标），只发给 utility worker，不保存
+  fillRect?: { x: number; y: number; width: number; height: number };
   template?: string; //模版id
   theme?: string; //主题
 
@@ -179,6 +184,9 @@ export interface SubscribeConfig extends HttpConfig {
   mqttTopic?: string;
   roomTopic?: string;
   aggregateTopic?: string;
+  /** 下发设备属性的主题。有房间号且配置了 roomSetTopic 时优先使用 roomSetTopic。 */
+  setTopic?: string;
+  roomSetTopic?: string;
   heartbeat?: {
     topic: string;
     interval: number;
@@ -189,6 +197,8 @@ export interface SubscribeConfig extends HttpConfig {
 export interface GuideLine {
   pos: number;
   isVertical: boolean;
+  active?: boolean; // 是否为选中状态（选中后可按 Delete 删除）
+  hover?: boolean; // 鼠标是否悬停在参考线上（含未选中时直接拖动）
 }
 
 /** Hover 线程绘制协作操作者标识所需的最小指针数据。 */
@@ -201,4 +211,7 @@ export interface CollaboratePointer {
   y: number;
   width: number;
   height: number;
+  rotate?: number;
+  /** 操作者最后一次修改该图元的时间（Date.now，跨线程可比较） */
+  time: number;
 }

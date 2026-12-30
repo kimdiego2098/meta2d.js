@@ -7,11 +7,12 @@ import { connectWebsocket, disconnectWebsocket } from './websocket';
 import { connectMqtt, disconnectMqtt } from './mqtt';
 import { connectSSE, disconnectSSE } from './sse';
 import { connectSQL, disconnectSQL } from './sql';
-import { connectIot, disconnectIot } from './iot';
+import { connectIot, disconnectIot, type IotSendTarget } from './iot';
 
 export interface ConnectionContext {
   boundDataPoints: Record<string, unknown>;
   bindings: Bind[];
+  sends?: IotSendTarget[];
 }
 
 const connectMap: Record<
@@ -120,7 +121,7 @@ export async function onSetConnections(e: MessageEvent) {
   }
 
   if (e.data.datasources) {
-    const snapshot = { boundDataPoints, bindings: e.data.bindings || [] };
+    const snapshot = { boundDataPoints, bindings: e.data.bindings || [], sends: e.data.sends };
     for (const datasource of e.data.datasources as Datasource[]) {
       if (datasource.enable === false || datasource.connectOnDemand) continue;
       void onStartConnect(datasource, snapshot);
@@ -128,24 +129,14 @@ export async function onSetConnections(e: MessageEvent) {
   }
 }
 
+// 由 meta2d.startConnect 调用：按最新配置（重新）建立单个数据源的连接。
 export async function onAddOrUpdateConnect(e: MessageEvent) {
   const datasource = e.data.datasource as Datasource;
-  if (datasource.enable === false) {
-    await onStopConnect({ data: { id: datasource.id } } as MessageEvent);
-    return;
-  }
-  const connection = connections.find((c) => c.datasource.id === datasource.id && c.datasource.type === 'SQL');
-  if (datasource.type !== 'SQL' || !connection) return;
-  if (!connection.instance) {
-    // 打开流程还在等待清理时，只替换待启动配置，不额外创建查询任务。
-    Object.assign(connection.datasource, structuredClone(datasource));
-    return;
-  }
-  // 只刷新已有 SQL：取消旧请求和轮询，再立即按新配置查询，旧响应由 cancel 隔离。
-  disconnectSQL(connection);
-  Object.assign(connection, connectSQL(structuredClone(datasource), (msg, source) => {
-    if (connections.includes(connection)) onMessage(msg, source);
-  }));
+  if (e.data.vars) vars = e.data.vars;
+  // 先断开旧连接（同步移出列表），新连接在 onStartConnect 内等待旧连接清理完成
+  void onStopConnect({ data: { id: datasource.id } } as MessageEvent);
+  if (datasource.enable === false || datasource.connectOnDemand) return;
+  void onStartConnect(datasource, { boundDataPoints, bindings: e.data.bindings || [], sends: e.data.sends });
 }
 
 export async function onStartConnect(e: MessageEvent | Datasource, snapshot?: ConnectionContext) {
@@ -223,6 +214,12 @@ export async function onSendData(e: MessageEvent) {
 export function onAddOrUpdateDataPoint(e: MessageEvent) {
   const connection = connections.find((c) => c.datasource.id === e.data.id);
   if (!connection) {
+    return;
+  }
+
+  // 传入完整数据点列表时整体替换（数据点可能是分组/设备嵌套结构）
+  if (e.data.dataPoints) {
+    connection.datasource.dataPoints = e.data.dataPoints;
     return;
   }
 
@@ -375,10 +372,12 @@ async function sendData(datasource: Datasource, data: any, callback?: string) {
   switch (datasource.type) {
     case 'MQTT':
       return sendMqttData(datasource, data);
-    case 'WEBSOCKET':
+    case 'WebSocket':
       return sendWebSocketData(datasource, data);
     case 'HTTP':
       return sendHttpData(datasource, data, callback);
+    case 'IOT':
+      return sendIotData(datasource, data);
     default:
       console.warn(`[meta2d] Sending data is not supported for data source ${datasource.type}`);
   }
@@ -390,6 +389,17 @@ async function getOrCreateConnection(datasource: Datasource) {
     return connection;
   }
   throw new Error(`数据源 ${datasource.name || datasource.id} 未连接，请先打开图纸`);
+}
+
+async function sendIotData(datasource: Datasource, data: any) {
+  // 组件中的动作没有数据源 id，使用图纸中的物联网平台
+  const connection = datasource.id
+    ? await getOrCreateConnection(datasource)
+    : connections.find((c) => c.datasource.type === 'IOT' && c.instance);
+  if (!connection) {
+    throw new Error('物联网未连接，数据未下发');
+  }
+  connection.instance.send(data);
 }
 
 async function sendMqttData(datasource: Datasource, data: any) {

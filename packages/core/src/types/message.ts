@@ -60,6 +60,7 @@ export enum WorkerMessage {
   Destory,
   FontLoad,
   JoinRoom,
+  LeaveRoom, // 主线程 → utility：退出当前协作房间
   Collaborate,
   PerfProbe, // 主线程 → worker：索要性能探针数据
   PerfReport, // worker → 主线程：回传性能探针数据
@@ -82,6 +83,14 @@ export enum WorkerMessage {
   RequestConnectionVars,
   /** 主线程返回请求的变量快照，不触发连接的创建、替换或停止。 */
   ConnectionVars,
+  /** 主线程 → render / hover：注册 / 替换 / 注销动态组件（AI 自研组件）的 canvas 绘制函数（见 dynamic/runtime.ts） */
+  DynamicComponent,
+  /** render / hover → 主线程：动态组件运行时错误 */
+  DynamicComponentError,
+  /** 主线程 ⇄ render：动态组件试渲染（离屏执行 setup / update / draw 收集错误） */
+  DynamicComponentTest,
+  /** 主线程 → utility：同步最新协作序号，断线重连时作为 lastSeq，避免重放已应用的补丁 */
+  CollaborateSeq,
 }
 
 /** 主线程向 calc 查询逻辑坐标；普通悬停允许去重，明确输入通过请求号等待完成。 */

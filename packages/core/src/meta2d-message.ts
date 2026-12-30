@@ -85,7 +85,17 @@ export const messageFns: { [key: number]: Function } = {
   [WorkerMessage.PatchRendered]: onPatchRendered,
   [WorkerMessage.DataChunkDone]: onDataChunkDone,
   [WorkerMessage.AnimRendered]: onAnimRendered,
+  [WorkerMessage.DynamicComponentError]: onDynamicComponentError,
+  [WorkerMessage.DynamicComponentTest]: onDynamicComponentTest,
 };
+
+function onDynamicComponentError(this: Meta2d, e: MessageEvent) {
+  this.dynamicComponents.onWorkerError(e.data.error);
+}
+
+function onDynamicComponentTest(this: Meta2d, e: MessageEvent) {
+  this.dynamicComponents.onTestResult(e.data.reqId, e.data.errors);
+}
 
 /** 性能探针回传的等待者，由 meta2d.getPerfReport() 注册 */
 export const perfWaiters = new Map<string, (report: any) => void>();
@@ -225,7 +235,8 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   probe.time('main:view:images', t);
 }
 
-export async function loadImages(this: Meta2d, inViewIds: string[]) {
+/** extraPens：不在 penMap 里、但也要加载图片的图元（each 实例覆盖了 image 时用） */
+export async function loadImages(this: Meta2d, inViewIds: string[], extraPens?: Pen[]) {
   // 判断是否需要加载图形
   const images = new Set<string>();
   const imagePens: Pen[] = [];
@@ -316,6 +327,7 @@ export async function loadImages(this: Meta2d, inViewIds: string[]) {
       visit(pen);
     }
   }
+  extraPens?.forEach(visit);
 
   // 克隆必须在第一个 await 之前做完：原来是边收集边克隆，拿到的是此刻的图元状态
   // 「已加载」和「正在加载」的尺寸都要比：缩放时同一个 URL 会有好几个尺寸同时在飞，
@@ -588,7 +600,9 @@ function onPick(this: Meta2d, e: MessageEvent<PickResultMessage>) {
 
   // 主体命中必须恢复基础光标，包括同一连线离开端点和移入不可交互图元的情况。
   if (this.options.anchorMode < AnchorMode.Drawline) {
-    this.topElement.style.cursor = getHoverCursor(this.hover, this.options.mode);
+    // 协作占用与普通悬停共用同一入口，重复命中同一条线时也保持禁止光标。
+    const occupied = this.collaborate && this.hover && this.getPenOccupier(this.hover);
+    this.topElement.style.cursor = occupied ? 'not-allowed' : getHoverCursor(this.hover, this.options.mode);
   }
 
   if (lastHover && (!this.hover || this.hover.id !== lastHover.id)) {
@@ -870,6 +884,7 @@ function onActive(this: Meta2d, e: MessageEvent) {
 
   // 选中几何可能晚于首个移动回传；按下仍有效时，回声只能细化边界，不能终止正在进行的拖动。
   if (!this.mousedown) this.interactionStateMachine.state = InteractionMode.None;
+  this.syncRuleActiveRect();
 
   if (e.data.boundary && !e.data.update) {
     if (this.options.mode === Mode.Run) {
@@ -973,6 +988,8 @@ function onPatch(this: Meta2d, e: MessageEvent) {
       for (const key in pathVals) {
         setter(pen, key, pathVals[key]);
       }
+      // 路径值需随 update 转发给 render worker，Canvas 绘制的图元（如 pie3D 的 data.0.value）才能刷新
+      item.pathVals = pathVals;
     }
     pen.patchFlag = undefined;
 
@@ -1000,6 +1017,16 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     // 而这里改了尺寸从来不重新要 ⇒ render 一直拿着拉大前那张 64px 的。loadImages 自己会比已有 / 在飞的尺寸，够大就什么都不做。
     if (pen.image && isSvgImage(pen.image) && (item.width !== undefined || item.height !== undefined)) {
       svgResized.push(pen.id);
+    }
+  });
+  // 父级 visible 不再写入子图元，子孙 DOM 图元的显隐需在父级变化后按有效可见性重新计算
+  update?.forEach((item: Pen) => {
+    if (!('visible' in item)) return;
+    const pen = this.penMap.get(item.id);
+    if (!pen?.children?.length) return;
+    for (const child of getAllChildren(this.penMap, pen)) {
+      const elem = this.componentElementMap.get(child.id);
+      elem && this.setElementStyle(elem, child);
     }
   });
   if (hoverSnapshotChanged) {
@@ -1649,11 +1676,8 @@ function onMessageCallback(this: Meta2d, e: MessageEvent) {
     return;
   }
 
-  if (this.options.mode === Mode.Edit) {
-    return;
-  }
-
-  this.setValue(e.data.values, e.data.options);
+  // 编辑态也实时刷新数据；标记 fromData，业务层据此不计入图纸修改（不影响保存 dot）
+  this.setValue(e.data.values, { ...e.data.options, fromData: true });
 }
 
 function onMagnifier(this: Meta2d, e: MessageEvent) {
