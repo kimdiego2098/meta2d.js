@@ -2260,6 +2260,52 @@ export function selectPensDone(this: Meta2d, e: { x: number; y: number }) {
   });
 }
 
+/** 同一条连线可能同时出现在两个端点及组合成员上，按首次出现的顺序收集。 */
+function dragLineIds(pens: Pen[]) {
+  const ids = new Set<string>();
+  for (const pen of pens) {
+    if (pen.connectedLines) for (const ref of pen.connectedLines) ids.add(ref.penId);
+  }
+  return ids;
+}
+
+/** 渲染线程每次起拖都提供独立快照。仅复用编号，连线几何和静止端点仍逐帧读取。 */
+const dragReferences = new WeakMap<Pen[], { lines: Set<string>; moving: Set<string> }>();
+
+/** 拖动图元已随消息发送，端点列表只补充未随选区移动的图元。 */
+function dragLinePreview(penMap: Map<string, Pen>, pens: Pen[]) {
+  let refs = dragReferences.get(pens);
+  if (!refs) {
+    const lines = dragLineIds(pens);
+    const moving = new Set<string>();
+    if (lines.size) for (const pen of pens) moving.add(pen.id);
+    refs = { lines, moving };
+    dragReferences.set(pens, refs);
+  }
+  if (!refs.lines.size) return;
+
+  const lines: Pen[] = [];
+  let texts: Pen[] | undefined;
+  const fixed = new Map<string, Pen>();
+  for (const id of refs.lines) {
+    const line = penMap.get(id);
+    if (!line) continue;
+    lines.push(line);
+    if (line.children?.length) {
+      texts ??= [];
+      for (const text of getAllChildren(penMap, line)) texts.push(text);
+    }
+    for (const anchor of line.anchors || []) {
+      const id = anchor.connectedPen;
+      if (!id || refs.moving.has(id) || fixed.has(id)) continue;
+      const node = penMap.get(id);
+      if (node) fixed.set(id, node);
+    }
+  }
+  return { lines, texts, lineNodes: fixed.size ? Array.from(fixed.values()) : undefined };
+}
+
+/** 起拖请求完整图元，后续帧按同一批图元生成吸附、连线与文字预览。 */
 export function dragPens(
   this: Meta2d,
   e: { x: number; y: number; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean },
@@ -2272,14 +2318,7 @@ export function dragPens(
 
   if (!this.draggingPens?.length) {
     // 分组的连接关系可能记录在子图元上。
-    const lines = [];
-    getAllPens(this.penMap, this.activePens).forEach((pen) => {
-      pen.connectedLines?.forEach((item) => {
-        if (!lines.includes(item.penId)) {
-          lines.push(item.penId);
-        }
-      });
-    });
+    const lines = dragLineIds(getAllPens(this.penMap, this.activePens));
 
     this.dragCopy = !!this.mousePos.altKey;
     // 通知render线程发送完整的图元数据给hover
@@ -2289,7 +2328,7 @@ export function dragPens(
       sync: true,
       render: true,
       dragCopy: this.dragCopy,
-      connectedLines: lines,
+      connectedLines: Array.from(lines),
     });
     return;
   }
@@ -2310,55 +2349,22 @@ export function dragPens(
     this.mousePos.ctrlKey, this.mousePos.shiftKey);
   let { x, y } = resolved;
   const snap = resolved.snap;
-  let lines: Pen[];
-  let texts: Pen[];
-  this.draggingPens.forEach((pen) => {
-    pen.connectedLines?.forEach((item) => {
-      const line = this.penMap.get(item.penId);
-      // 兼容旧画布或协作延迟产生的失效反向引用，避免拖拽被脏数据中断。
-      if (!line) {
-        return;
-      }
-      if (!lines) {
-        lines = [];
-      }
-      if (!lines.find((line) => line.id === item.penId)) {
-        lines.push(line);
-        const children = getAllChildren(this.penMap, line);
-        if (children.length) {
-          if (!texts) {
-            texts = [];
-          }
-          texts.push(...children);
-        }
-      }
-    });
-  });
-  const lineNodeMap = new Map<string, Pen>();
-  for (const line of lines || []) {
-    for (const anchor of line.anchors || []) {
-      if (!anchor.connectedPen || lineNodeMap.has(anchor.connectedPen)) {
-        continue;
-      }
-      const node = this.penMap.get(anchor.connectedPen);
-      node && lineNodeMap.set(node.id, node);
-    }
-  }
+  const preview = dragLinePreview(this.penMap, this.draggingPens);
   this.hoverWorker.postMessage({
     action: WorkerMessage.DragPens,
     pens: this.draggingPens,
     x,
     y,
     snap,
-    lines,
-    texts,
-    lineNodes: Array.from(lineNodeMap.values()),
+    lines: preview?.lines,
+    texts: preview?.texts,
+    lineNodes: preview?.lineNodes,
     insertLine: getDragInsertLine.call(this, x, y),
   });
-  if (lines?.length) {
+  if (preview?.lines.length) {
     this.calcWorker.postMessage({
       action: WorkerMessage.CalcPenBoundary,
-      pens: lines,
+      pens: preview.lines,
       render: true,
     });
   }
@@ -2648,22 +2654,24 @@ export function resizePens(this: Meta2d, logAction?: boolean) {
 }
 
 /**
- * 将 resize/rotate 后受影响的连线并入同一批更新。
+ * 将位置、尺寸或旋转变化影响的连线并入同一批更新。
  *
  * 节点变换会改变其锚点的实际画布坐标，连线端点必须在节点变换完成后重新计算。
  * 连线文字也依赖路径位置，因此需要和连线一起生成 before/update 快照，保证撤销和协作状态完整。
+ * @returns 同一批变换前后的快照索引，供平移后按真实连接变化通知端点。
  */
 export function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], update: Pen[]) {
-  const beforeUpdateMap = new Map(beforeUpdate.map((pen) => [pen.id, pen]));
-  const updateMap = new Map(update.map((pen) => [pen.id, pen]));
+  const beforeUpdateMap = new Map<string, Pen>();
+  const updateMap = new Map<string, Pen>();
+  for (const pen of beforeUpdate) beforeUpdateMap.set(pen.id, pen);
   const connectedLineIds = new Set<string>();
 
   for (const pen of update) {
-    pen.connectedLines?.forEach((item) => connectedLineIds.add(item.penId));
+    updateMap.set(pen.id, pen);
+    for (const ref of pen.connectedLines || []) connectedLineIds.add(ref.penId);
   }
 
   const connectedLines: Pen[] = [];
-  const connectedNodes = new Map<string, Pen>();
   for (const lineId of connectedLineIds) {
     const line = this.penMap.get(lineId);
     if (!line) {
@@ -2674,18 +2682,10 @@ export function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[
       beforeUpdateMap.set(line.id, patchClone(line, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
     }
     connectedLines.push(line);
-
-    // 正交连线重算需要两端节点；即使另一端没有参与变换，也要放入计算上下文。
-    line.anchors?.forEach((anchor) => {
-      if (!anchor.connectedPen || connectedNodes.has(anchor.connectedPen)) {
-        return;
-      }
-      const node = this.penMap.get(anchor.connectedPen);
-      node && connectedNodes.set(node.id, node);
-    });
   }
 
-  updateConnectedLines(connectedLines, Array.from(connectedNodes.values()));
+  // 实时索引同时持有移动端和固定端，正交路由无需再从每条线重新收集端点。
+  updateConnectedLines(connectedLines, this.penMap);
   for (const line of connectedLines) {
     updateMap.set(line.id, patchClone(line, { patchFlag: PatchFlag.Active | PatchFlag.Rect }));
 
@@ -2709,9 +2709,10 @@ export function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[
   }
 
   beforeUpdate.length = 0;
-  beforeUpdate.push(...beforeUpdateMap.values());
+  for (const pen of beforeUpdateMap.values()) beforeUpdate.push(pen);
   update.length = 0;
-  update.push(...updateMap.values());
+  for (const pen of updateMap.values()) update.push(pen);
+  return { beforeUpdateMap, updateMap };
 }
 
 export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {

@@ -1,7 +1,7 @@
 import { WorkerMessage, AlignType, AnchorMode, FitViewOrigin, Mode, InteractionMode } from './types';
 import { KeyEventPen } from './const/keyEvent';
 import { Meta2d } from './meta2d';
-import { scaleCanvas, resizePens, deleteActiveGuideLine } from './meta2d-mouse';
+import { scaleCanvas, resizePens, deleteActiveGuideLine, updateTransformedConnectedLines } from './meta2d-mouse';
 import { getHoverCursor } from './meta2d-message';
 import {
   getBlock,
@@ -19,8 +19,6 @@ import {
   TextAlign,
   translatePen,
   translateRect,
-  updateConnectedLines,
-  updateLineTextPosition,
 } from './models';
 import { s8 } from './utils';
 
@@ -982,69 +980,8 @@ export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: 
     update.push(patchClone(parent, { children: parent.children, patchFlag: PatchFlag.Rect }));
   }
 
-  const beforeUpdateMap = new Map(beforeUpdate.map((pen) => [pen.id, pen]));
-  const updateMap = new Map(update.map((pen) => [pen.id, pen]));
-  const connectedLineIds = new Set<string>();
-  for (const pen of update) {
-    pen.connectedLines?.forEach((item) => connectedLineIds.add(item.penId));
-  }
-
-  const connectedLines: Pen[] = [];
-  const connectedNodes = new Map<string, Pen>();
-  for (const lineId of connectedLineIds) {
-    const line = this.penMap.get(lineId);
-    if (!line) {
-      continue;
-    }
-
-    if (!beforeUpdateMap.has(line.id)) {
-      beforeUpdateMap.set(
-        line.id,
-        patchClone(line, { patchFlag: PatchFlag.Active | PatchFlag.Rect }),
-      );
-    }
-    connectedLines.push(line);
-
-    // 正交重算需要同时读取起终点图元；未移动的一端也必须加入计算上下文。
-    line.anchors?.forEach((anchor) => {
-      if (!anchor.connectedPen || connectedNodes.has(anchor.connectedPen)) {
-        return;
-      }
-      const node = this.penMap.get(anchor.connectedPen);
-      node && connectedNodes.set(node.id, node);
-    });
-  }
-
-  updateConnectedLines(connectedLines, Array.from(connectedNodes.values()));
-  for (const line of connectedLines) {
-    updateMap.set(
-      line.id,
-      patchClone(line, { patchFlag: PatchFlag.Active | PatchFlag.Rect }),
-    );
-
-    for (const childId of line.children || []) {
-      const text = this.penMap.get(childId);
-      if (!text) {
-        continue;
-      }
-      if (!beforeUpdateMap.has(text.id)) {
-        beforeUpdateMap.set(
-          text.id,
-          patchClone(text, { textBox: text.textBox, patchFlag: PatchFlag.Active | PatchFlag.Rect }),
-        );
-      }
-      updateLineTextPosition(line, text);
-      updateMap.set(
-        text.id,
-        patchClone(text, { textBox: text.textBox, patchFlag: PatchFlag.Active | PatchFlag.Rect }),
-      );
-    }
-  }
-
-  beforeUpdate.length = 0;
-  beforeUpdate.push(...beforeUpdateMap.values());
-  update.length = 0;
-  update.push(...updateMap.values());
+  // 键盘平移、拖动、缩放和旋转使用同一份连线与子文字快照。
+  const { beforeUpdateMap, updateMap } = updateTransformedConnectedLines.call(this, beforeUpdate, update);
 
   const beforeBoundary = structuredClone(this.activeBoundary);
   translateRect(this.activeBoundary, dx, dy);

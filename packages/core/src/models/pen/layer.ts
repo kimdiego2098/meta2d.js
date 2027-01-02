@@ -28,6 +28,15 @@ interface Block {
   last: number;
 }
 
+/** 排序阶段只存直接子项与块边界，避免每深入一层都复制整个后代数组。 */
+interface BlockNode {
+  pen: Pen;
+  first: number;
+  last: number;
+  next: number;
+  children?: BlockNode[];
+}
+
 /**
  * 块：pen 连同全部子孙。成员以 children 为准（与拖拽、删除一致），children 成环时靠 visited 截断。
  * 顺序是先序，而不是按旧 index 排：旧数据里子图元可能排在父图元下面，按 index 排仍然是子在前，
@@ -35,21 +44,44 @@ interface Block {
  */
 export function getBlock(penMap: Map<string, Pen>, pen: Pen, visited = new Set<string>(), idx: IndexOf = (p) => p.index): Block {
   visited.add(pen.id);
-  const kids: Block[] = [];
-  pen.children?.forEach((id) => {
-    const child = penMap.get(id);
-    child && !visited.has(child.id) && kids.push(getBlock(penMap, child, visited, idx));
-  });
-  kids.sort((a, b) => a.first - b.first);
-  let first = idx(pen);
-  let last = first;
-  const pens = [pen];
-  for (const k of kids) {
-    k.first < first && (first = k.first);
-    k.last > last && (last = k.last);
-    pens.push(...k.pens);
+  const value = idx(pen);
+  if (!pen.children?.length) return { pen, pens: [pen], first: value, last: value };
+
+  const root: BlockNode = { pen, first: value, last: value, next: 0 };
+  const stack = [root];
+  while (stack.length) {
+    const parent = stack[stack.length - 1];
+    const ids = parent.pen.children;
+    if (ids && parent.next < ids.length) {
+      const child = penMap.get(ids[parent.next++]);
+      if (!child || visited.has(child.id)) continue;
+      visited.add(child.id);
+      const index = idx(child);
+      const node: BlockNode = { pen: child, first: index, last: index, next: 0 };
+      (parent.children ??= []).push(node);
+      if (child.children?.length) stack.push(node);
+      continue;
+    }
+    stack.pop();
+    const children = parent.children;
+    if (!children) continue;
+    if (children.length > 1) children.sort((a, b) => a.first - b.first);
+    for (const child of children) {
+      if (child.first < parent.first) parent.first = child.first;
+      if (child.last > parent.last) parent.last = child.last;
+    }
   }
-  return { pen, pens, first, last };
+
+  // 沿已排序的子块一次展开，后进先出的栈从右往左压入，不改变作者的 children 顺序。
+  const pens: Pen[] = [];
+  stack.push(root);
+  while (stack.length) {
+    const node = stack.pop()!;
+    pens.push(node.pen);
+    if (!node.children) continue;
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+  }
+  return { pen, pens, first: root.first, last: root.last };
 }
 
 /** 是否按顶层图元处理：没有父图元，或父图元的 children 里没有它（孤儿，数据问题，不修复） */
@@ -183,21 +215,34 @@ function boundsBelow(penMap: Map<string, Pen>, parent: Pen | undefined, first: n
   return { lo: prevIndex(penMap, first, exclude, idx), hi: first };
 }
 
-/** 从一组图元里去掉「祖先也在里面」的那些，只留最外层（选中父图元时子图元跟着块走，不能再单独算一次） */
-export function outermostPens(penMap: Map<string, Pen>, pens: Pen[]): Pen[] {
-  const ids = new Set(pens.map((p) => p.id));
-  return pens.filter((pen) => {
+/**
+ * 去掉已选祖先覆盖的后代，同一次操作只解析一次公共父链。
+ * 层级规划保留输入对象与顺序，画布选区按首次出现的编号取当前图元并消重。
+ */
+export function outermostPens(penMap: Map<string, Pen>, pens: Pen[], source: 'input' | 'canvas' = 'input'): Pen[] {
+  const selected = new Map<string, Pen | undefined>();
+  for (const pen of pens) selected.set(pen.id, source === 'canvas' ? penMap.get(pen.id) : pen);
+
+  const result: Pen[] = [];
+  const covered = new Map<string, boolean>();
+  const path: string[] = [];
+  for (const pen of source === 'canvas' ? selected.values() : pens) {
+    if (!pen) continue;
     let parentId = pen.parentId;
-    const seen = new Set<string>();
-    while (parentId && !seen.has(parentId)) {
-      if (ids.has(parentId)) {
-        return false;
-      }
-      seen.add(parentId);
+    path.length = 0;
+    while (parentId && !selected.has(parentId) && !covered.has(parentId)) {
+      // 先按未覆盖登记，非法环回到当前路径时即可终止。命中选中祖先再回填整条路径。
+      covered.set(parentId, false);
+      path.push(parentId);
       parentId = penMap.get(parentId)?.parentId;
     }
-    return true;
-  });
+    if (parentId && (selected.has(parentId) || covered.get(parentId))) {
+      for (const id of path) covered.set(id, true);
+    } else {
+      result.push(pen);
+    }
+  }
+  return result;
 }
 
 /** 兄弟块：同一父图元下（顶层时为全部顶层图元），按 first 排序 */
@@ -383,6 +428,59 @@ function parentBlockLast(penMap: Map<string, Pen>, parent: Pen, exclude: Set<str
   return last;
 }
 
+/**
+ * 多个同级块分别越过各自的目标，保留目标之间未选图元的顺序。
+ * 插入点按原始顺序收集，再沿整张图一次分配空隙，分散选择不需要为每段重扫画布。
+ */
+export function planMoveBlocks(
+  penMap: Map<string, Pen>, moves: ReadonlyMap<Pen, readonly Pen[]>, toFront: boolean,
+): IndexPlan {
+  const plan: IndexPlan = new Map();
+  if (!moves.size) return plan;
+  const ordered = [...penMap.values()].sort((a, b) => a.index - b.index);
+  const positions = new Map<string, number>();
+  ordered.forEach((pen, i) => positions.set(pen.id, i));
+  const position = (pen: Pen) => positions.get(pen.id)!;
+  const moving = new Set<string>();
+  const insertions: { at: number; target: number; pens: Pen[] }[] = [];
+  for (const [target, roots] of moves) {
+    if (penMap.get(target.id) !== target) return new Map();
+    const block = getBlock(penMap, target, new Set(), position);
+    const pens: Pen[] = [];
+    for (const root of roots) {
+      if (penMap.get(root.id) !== root || moving.has(root.id) || (root.parentId || '') !== (target.parentId || '')) return new Map();
+      for (const member of getBlock(penMap, root, moving, position).pens) pens.push(member);
+    }
+    insertions.push({ at: toFront ? block.last + 1 : block.first, target: position(target), pens });
+  }
+  for (const target of moves.keys()) if (moving.has(target.id)) return plan;
+
+  // 内层和外层都在同一空隙上移时，内层图元仍须紧贴所属组合。
+  insertions.sort((a, b) => a.at - b.at || b.target - a.target);
+  const pending: Pen[] = [];
+  let next = 0;
+  let lo: number | undefined;
+  for (let i = 0; i <= ordered.length; i++) {
+    while (insertions[next]?.at === i) {
+      for (const pen of insertions[next++].pens) pending.push(pen);
+    }
+    const pen = ordered[i];
+    if (pen && moving.has(pen.id)) continue;
+    const hi = pen?.index;
+    if (pending.length) {
+      // 极窄间隔并入下一个位置重新分配，避免相邻两段同时改写同一个边界。
+      if (pen && lo !== undefined && (hi - lo) / (pending.length + 1) < MIN_INDEX_GAP) {
+        pending.push(pen);
+        continue;
+      }
+      allocateBetween(penMap, plan, lo, hi, pending, moving);
+      pending.length = 0;
+    }
+    lo = hi;
+  }
+  return plan;
+}
+
 /** 移到目标图元前 / 后（§5.4），两者必须同一父图元（调用方保证） */
 export function planMoveRelative(penMap: Map<string, Pen>, pen: Pen, target: Pen, toFront: boolean): IndexPlan {
   const plan: IndexPlan = new Map();
@@ -460,13 +558,16 @@ export function planNormalizeLayers(penMap: Map<string, Pen>): IndexPlan {
   const visited = new Set<string>();
   const roots: Block[] = [];
   for (const p of penMap.values()) {
-    isLayerRoot(penMap, p) && !visited.has(p.id) && roots.push(getBlock(penMap, p, visited));
+    if (!visited.has(p.id) && isLayerRoot(penMap, p)) roots.push(getBlock(penMap, p, visited));
   }
   const order = concatBlocks(roots);
   // 成环数据里可能有从顶层走不到的图元：按原顺序补在最后
-  const rest = [...penMap.values()].filter((p) => !visited.has(p.id)).sort((a, b) => a.index - b.index);
-  for (const p of rest) {
-    !visited.has(p.id) && order.push(...getBlock(penMap, p, visited).pens);
+  if (visited.size < penMap.size) {
+    const rest = [...penMap.values()].filter((p) => !visited.has(p.id)).sort((a, b) => a.index - b.index);
+    for (const p of rest) {
+      if (visited.has(p.id)) continue;
+      for (const member of getBlock(penMap, p, visited).pens) order.push(member);
+    }
   }
 
   const plan: IndexPlan = new Map();

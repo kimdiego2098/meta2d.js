@@ -94,6 +94,13 @@ export function canUsePenAnchors(pen?: Pen): pen is Pen {
   return !!pen && !pen.locked && !pen.disableAnchor && pen.visible !== false;
 }
 
+/** 每次补丁使用同一组可选阴影字段，批量拖动时不逐图元创建字段数组。 */
+const patchStyleKeys: readonly (keyof Pen)[] = [
+  'shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY',
+  'textShadow', 'textShadowColor', 'textShadowBlur', 'textShadowOffsetX', 'textShadowOffsetY',
+];
+
+/** 快照只复制几何与明确要求的附加字段，旧边界不跟随后续原地变换。 */
 export function patchClone(pen: Pen, props?: any) {
   const item: Pen = {
     id: pen.id,
@@ -123,21 +130,9 @@ export function patchClone(pen: Pen, props?: any) {
     disableAnchor: pen.disableAnchor,
   };
 
-  // 可选样式字段只有在原图元中真实存在时才复制，避免克隆过程制造 undefined 属性。
-  // 对已经显式设置为 undefined 的字段仍然保留键，便于补丁同步时清除 Worker 中的旧值。
-  const optionalStyleKeys: (keyof Pen)[] = [
-    'shadowColor',
-    'shadowBlur',
-    'shadowOffsetX',
-    'shadowOffsetY',
-    'textShadow',
-    'textShadowColor',
-    'textShadowBlur',
-    'textShadowOffsetX',
-    'textShadowOffsetY',
-  ];
+  // 阴影参数按自有字段复制，显式清除值也需要传给渲染线程。
   const itemRecord = item as Record<string, unknown>;
-  for (const key of optionalStyleKeys) {
+  for (const key of patchStyleKeys) {
     if (Object.prototype.hasOwnProperty.call(pen, key)) {
       itemRecord[key] = (pen as Record<string, unknown>)[key];
     }
@@ -181,7 +176,8 @@ export function patchClone(pen: Pen, props?: any) {
   }
 
   if (props) {
-    return Object.assign(item, props);
+    Object.assign(item, props);
+    if (props.textBox) item.textBox = { ...props.textBox };
   }
   return item;
 }
@@ -798,51 +794,34 @@ export function makePensId(pens: Pen[]) {
   return idMap;
 }
 
-export function getAllChildren(penMap: Map<string, Pen>, pen: Pen): Pen[] {
+/** 按作者 children 顺序迭代展开，重复引用只访问一次，已删除或循环引用的编号不再继续下钻。 */
+function expandPenIds(penMap: Map<string, Pen>, pending: string[], visited: Set<string>): Pen[] {
   const pens: Pen[] = [];
-
-  if (pen.children) {
-    for (const id of pen.children) {
-      const child = penMap.get(id);
-      if (child) {
-        pens.push(child);
-        pens.push(...getAllChildren(penMap, child));
-      }
-    }
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    const pen = penMap.get(id);
+    if (!pen) continue;
+    visited.add(id);
+    pens.push(pen);
+    const children = pen.children;
+    if (!children) continue;
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
   }
-
   return pens;
 }
 
-/**
- * pens 连同它们的全部子孙。按 id 去重：pens 里同时有父图元和它的子孙时，子孙只出现一次
- * （复制时重复的图元会各分到一个新 id，多出来的那份就成了孤儿）。
- */
+/** 后代不包含调用方给出的根，拖拽新建图元时根本身可能还没有进入索引。 */
+export function getAllChildren(penMap: Map<string, Pen>, pen: Pen): Pen[] {
+  if (!pen.children?.length) return [];
+  return expandPenIds(penMap, pen.children.slice().reverse(), new Set([pen.id]));
+}
+
+/** 按选区顺序展开当前图元及其全部后代，父子同时选中也不会复制出额外的孤立图元。 */
 export function getAllPens(penMap: Map<string, Pen>, pens: Pen[]): Pen[] {
-  const allPens: Pen[] = [];
-  const seen = new Set<string>();
-  const push = (pen: Pen) => {
-    if (!seen.has(pen.id)) {
-      seen.add(pen.id);
-      allPens.push(pen);
-    }
-  };
-
-  for (const p of pens) {
-    const pen = penMap.get(p.id);
-    push(pen);
-    if (pen.children) {
-      for (const id of pen.children) {
-        const child = penMap.get(id);
-        if (child) {
-          push(child);
-          getAllChildren(penMap, child).forEach(push);
-        }
-      }
-    }
-  }
-
-  return allPens;
+  const pending: string[] = [];
+  for (let i = pens.length - 1; i >= 0; i--) pending.push(pens[i].id);
+  return expandPenIds(penMap, pending, new Set());
 }
 
 export function translatePen(
@@ -1672,21 +1651,15 @@ function getWordLens(txt: string) {
   return words;
 }
 
-/**
- * 判断图元的有效可见状态（考虑父图元的影响）
- */
+/** 仅检查自身与祖先的显隐属性，供允许独立选中非当前状态的操作使用。 */
 export function isEffectiveVisible(pen: Pen, penMap: Map<string, Pen>): boolean {
-  if (pen.visible === false) {
-    return false;
+  // 合法父链不会超过索引长度，异常环不再无限递归。
+  let remaining = penMap.size;
+  while (pen) {
+    if (pen.visible === false || remaining-- < 0) return false;
+    if (!pen.parentId) break;
+    pen = penMap.get(pen.parentId);
   }
-
-  if (pen.parentId) {
-    const parent = penMap.get(pen.parentId);
-    if (parent) {
-      return isEffectiveVisible(parent, penMap);
-    }
-  }
-
   return true;
 }
 
@@ -1720,7 +1693,8 @@ export function getScrollEndPadding(pen: Pen) {
 export function getAncestorClipRects(pen: Pen, penMap: Map<string, Pen>) {
   let rects: { x: number; y: number; width: number; height: number }[] | undefined;
   let cur = pen.parentId ? penMap.get(pen.parentId) : undefined;
-  while (cur) {
+  let remaining = penMap.size;
+  while (cur && remaining-- > 0) {
     if (isClipContainer(cur)) {
       (rects || (rects = [])).push(getClipRect(cur));
     }
@@ -1729,9 +1703,11 @@ export function getAncestorClipRects(pen: Pen, penMap: Map<string, Pen>) {
   return rects;
 }
 
+/** 逐级识别祖先选择的分支，直接父级展示全部时仍可能被上层状态隐藏。 */
 export function isEffectiveShowChild(pen: Pen, penMap: Map<string, Pen>): boolean {
-  // 逐级检查祖先选择的分支；直接父级展示全部时，仍可能被更上层的 showChild 隐藏。
+  let remaining = penMap.size;
   while (pen.parentId) {
+    if (!remaining--) return false;
     const parent = penMap.get(pen.parentId);
     if (!parent) {
       break;
@@ -1743,6 +1719,70 @@ export function isEffectiveShowChild(pen: Pen, penMap: Map<string, Pen>): boolea
   }
 
   return true;
+}
+
+/** 内层裁剪只引用外层节点，兄弟图元共享矩形与滚动条归属。 */
+interface PenRenderClip {
+  pen: Pen;
+  rect: ReturnType<typeof getClipRect>;
+  outer?: PenRenderClip;
+}
+
+/** 祖先对直接子图元的约束。未指定分支表示全部显示，空分支表示索引无效。 */
+interface PenRenderScope {
+  only?: string | null;
+  clip?: PenRenderClip;
+}
+
+const openRenderScope: PenRenderScope = Object.freeze({});
+
+/** 可见性、状态分支和滚动裁剪只在本次同步绘制或导出内共享，不跨动画帧保留几何。 */
+export function createPenRenderLookup(penMap: Map<string, Pen>) {
+  let scopes: Map<string, PenRenderScope | false>;
+  const path: Pen[] = [];
+
+  /** 从最近的已知祖先向内解析，预登记隐藏状态使坏父链有界退出。 */
+  function resolveParent(id: string): PenRenderScope | false {
+    scopes ??= new Map();
+    let scope: PenRenderScope | false = openRenderScope;
+    while (id) {
+      const cached = scopes.get(id);
+      if (cached !== undefined) {
+        scope = cached;
+        break;
+      }
+      const parent = penMap.get(id);
+      if (!parent) break;
+      scopes.set(id, false);
+      if (parent.visible === false) {
+        scope = false;
+        break;
+      }
+      path.push(parent);
+      id = parent.parentId;
+    }
+    while (path.length) {
+      const parent = path.pop()!;
+      if (!scope || (scope.only !== undefined && scope.only !== parent.id)) {
+        scope = false;
+        continue;
+      }
+      const only = parent.showChild === undefined ? undefined : parent.children?.[parent.showChild] ?? null;
+      const clip: PenRenderClip = isClipContainer(parent)
+        ? { pen: parent, rect: getClipRect(parent), outer: scope.clip } : scope.clip;
+      if (!clip && only === undefined) scope = openRenderScope;
+      else if (clip !== scope.clip || only !== scope.only) scope = { only, clip };
+      scopes.set(parent.id, scope);
+    }
+    return scope;
+  }
+
+  return (pen: Pen): PenRenderScope | false => {
+    if (pen.visible === false) return false;
+    if (!pen.parentId) return openRenderScope;
+    const parent = scopes?.get(pen.parentId) ?? resolveParent(pen.parentId);
+    return parent && (parent.only === undefined || parent.only === pen.id) ? parent : false;
+  };
 }
 
 export function updateNodeLines(penMap: Map<string, Pen>, node: Pen): Pen[] {
@@ -1815,8 +1855,11 @@ export function prepareExistingConnections(penMap: Map<string, Pen>, lines: Pen[
   return drafts;
 }
 
+/** 主画布直接查图元表，预览可将拖动后的坐标和固定端点组合成只读查询。 */
+type ConnectionNodes = Pick<ReadonlyMap<string, Pen>, 'get'>;
+
 /** 根据最新图元位置更新连线；正交线会丢弃旧中间折点并重新路由。 */
-export function updateConnectedLine(line: Pen, nodeMap: Map<string, Pen>): Pen {
+export function updateConnectedLine(line: Pen, nodeMap: ConnectionNodes): Pen {
   if (!line?.anchors?.length) {
     return line;
   }
@@ -1968,16 +2011,17 @@ export function updateMindControlPoints(line: Pen, fromNode?: Pen) {
   to.cp2 = cp2;
 }
 
-/** 更新多条连线，供主线程提交和 Hover Worker 预览共同调用。 */
-export function updateConnectedLines(lines: Pen[], nodes: Pen[]): Pen[] {
-  const nodeMap = new Map<string, Pen>();
-  for (const node of nodes || []) {
-    node?.id && nodeMap.set(node.id, node);
+/** 画布提交与拖动预览直接借用各自的节点索引，只有尚未入库的新增图元需要临时建表。 */
+export function updateConnectedLines(lines: Pen[], nodes: Pen[] | ConnectionNodes): Pen[] {
+  let nodeMap: ConnectionNodes;
+  if (Array.isArray(nodes)) {
+    const incoming = new Map<string, Pen>();
+    for (const node of nodes) if (node?.id) incoming.set(node.id, node);
+    nodeMap = incoming;
+  } else {
+    nodeMap = nodes;
   }
-
-  for (const line of lines || []) {
-    updateConnectedLine(line, nodeMap);
-  }
+  for (const line of lines || []) updateConnectedLine(line, nodeMap);
   return lines;
 }
 

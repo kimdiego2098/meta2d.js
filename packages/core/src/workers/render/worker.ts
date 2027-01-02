@@ -32,8 +32,8 @@ import {
   createTextGradient,
   expandRect,
   flipRender,
-  getAllChildren,
-  getAncestorClipRects,
+  getAllPens,
+  createPenRenderLookup,
   isClipContainer,
   getFont,
   hasTextContent,
@@ -145,7 +145,8 @@ let lastHoverPens: Pen[];
 let lastHoverBoundary: Rect;
 
 let drawingLine: string;
-let connectedLines: string[];
+/** 拖动期间多帧复用同一份连线索引，按图元和父图元编号直接判断。 */
+let connectedLines: Set<string>;
 
 let activeMap: any; // active包围盒内图元状态map
 let lastInActivePens: Pen[]; // 在active包围盒内的pens
@@ -2103,23 +2104,19 @@ function onDragPens(e: MessageEvent) {
 
   // 同步完整属性数据给其他线程
   if (e.data.sync) {
-    connectedLines = e.data.connectedLines;
+    connectedLines = e.data.connectedLines?.length ? new Set(e.data.connectedLines) : undefined;
 
-    const pens = [];
+    const roots: Pen[] = [];
     for (const item of e.data.pens) {
       const pen = penMap.get(item.id);
-      if (pen && !pen.locked) {
-        for (const p of [pen, ...getAllChildren(penMap, pen)]) {
-          // fillStyles 为渲染时临时计算的属性，可能包含 CanvasGradient/CanvasPattern，
-          // 无法被 postMessage 结构化克隆，传递前需剔除（渲染时会重新计算）
-          if (p.fillStyles) {
-            const { fillStyles, ...rest } = p;
-            pens.push(rest);
-          } else {
-            pens.push(p);
-          }
-        }
-      }
+      if (pen && !pen.locked) roots.push(pen);
+    }
+    const pens = getAllPens(penMap, roots);
+    for (let i = 0; i < pens.length; i++) {
+      if (!pens[i].fillStyles) continue;
+      // 渲染缓存可能包含不可克隆的渐变或纹理，传输时只剔除副本中的缓存字段。
+      const { fillStyles, ...rest } = pens[i];
+      pens[i] = rest;
     }
     self.postMessage({
       action: WorkerMessage.DragPens,
@@ -2634,13 +2631,10 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
   }
 
   const scrollbarPens = new Set<Pen>();
+  const renderScope = createPenRenderLookup(penMap);
   for (const pen of pens) {
-    if (!isEffectiveVisible(pen, penMap)) {
-      continue;
-    }
-    if (!isEffectiveShowChild(pen, penMap)) {
-      continue;
-    }
+    const scope = renderScope(pen);
+    if (!scope) continue;
 
     // 结构组合不绘制自身，显式绘制根与悬停及导出共用矩形注册器。
     if (pen.type === 'group' && pen.draw !== true) {
@@ -2654,11 +2648,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       continue;
     }
 
-    if (
-      !dragCopy &&
-      connectedLines?.length &&
-      (connectedLines.includes(pen.id) || connectedLines.includes(pen.parentId))
-    ) {
+    if (!dragCopy && connectedLines && (connectedLines.has(pen.id) || connectedLines.has(pen.parentId))) {
       continue;
     }
 
@@ -2672,19 +2662,14 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
 
     ctx.save();
 
-    // 滚动容器 / each 容器：子孙只在容器视口内显示（编辑态同样裁剪，所见即所得）
-    const clipRects = pen.parentId ? getAncestorClipRects(pen, penMap) : undefined;
-    // 记下本次画到的滚动容器（自身或祖先），全部图元画完后在上面画滚动条
-    isClipContainer(pen) && scrollbarPens.add(pen);
-    if (clipRects) {
-      for (let p = penMap.get(pen.parentId); p; p = p.parentId ? penMap.get(p.parentId) : undefined) {
-        isClipContainer(p) && scrollbarPens.add(p);
-      }
-      for (const r of clipRects) {
-        ctx.beginPath();
-        ctx.rect(r.x, r.y, r.width, r.height);
-        ctx.clip();
-      }
+    // 裁剪和滚动条共用同一组可见容器，按内到外的顺序应用矩形。
+    if (isClipContainer(pen)) scrollbarPens.add(pen);
+    for (let clip = scope.clip; clip; clip = clip.outer) {
+      scrollbarPens.add(clip.pen);
+      const r = clip.rect;
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.width, r.height);
+      ctx.clip();
     }
 
     pen.fillStyles = undefined;

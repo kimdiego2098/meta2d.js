@@ -92,6 +92,7 @@ import {
   layerParent,
   planGroup,
   planMoveLayer,
+  planMoveBlocks,
   planMoveRelative,
   planNormalizeLayers,
   planToFrontOrBack,
@@ -3051,6 +3052,31 @@ export class Meta2d extends HTMLElement {
     }
     return seq;
   }
+  /** 显式选区按操作前的顺序恢复，包含已在层级边界等未修改的图元。当前补丁优先于尚未更新的主线程索引。 */
+  private restoreHistorySelection(action: Action, undo: boolean) {
+    if (this.options.mode !== Mode.Edit) return;
+    const add = undo ? action.remove : action.add;
+    const remove = undo ? action.add : action.remove;
+    const update = undo ? action.beforeUpdate : action.update;
+    const pens: Pen[] = [];
+    if (!action.activeIds) {
+      for (const pen of add || []) pens.push(pen);
+      for (const pen of update || []) pens.push(pen);
+    } else if (action.activeIds.length) {
+      const changed = new Map<string, Pen | undefined>();
+      for (const pen of remove || []) changed.set(pen.id, undefined);
+      for (const pen of add || []) changed.set(pen.id, pen);
+      for (const pen of update || []) changed.set(pen.id, pen);
+      for (const id of action.activeIds) {
+        const pen = changed.has(id) ? changed.get(id) : this.penMap.get(id);
+        if (pen) pens.push(pen);
+      }
+    }
+    if (pens.length) this.active(pens, undo ? action.beforeBoundary : action.boundary);
+    else if (remove || action.activeIds) this.clearActive();
+    this.hoverWorker.postMessage({ action: WorkerMessage.Hover, clear: true });
+  }
+
 
   /** 宿主恢复根配置时可延后通知，避免图元恢复早于完整事务发布。 */
   undo(preventEvent = false) {
@@ -3065,25 +3091,7 @@ export class Meta2d extends HTMLElement {
         });
       }
 
-      if (this.options.mode === Mode.Edit) {
-        // 显式空选区要求保持未选中，未指定选区时才使用动作中的全部图元。
-        const clearSelection = action.activeIds?.length === 0;
-        let pens = clearSelection ? [] : [...(action.remove || []), ...(action.beforeUpdate || [])];
-        if (action.activeIds?.length) {
-          const activeIds = new Set(action.activeIds);
-          pens = pens.filter((pen) => activeIds.has(pen.id));
-        }
-        if (pens.length) {
-          this.active(pens, action.beforeBoundary);
-        } else if (action.add || clearSelection) {
-          this.clearActive();
-        }
-
-        this.hoverWorker.postMessage({
-          action: WorkerMessage.Hover,
-          clear: true,
-        });
-      }
+      this.restoreHistorySelection(action, true);
       if (!preventEvent) this.emitter.emit('undo', { action });
       scheduleEachPreview.call(this);
     }
@@ -3102,25 +3110,7 @@ export class Meta2d extends HTMLElement {
         });
       }
 
-      if (this.options.mode === Mode.Edit) {
-        // 重做整页套用时不能把几千个新增图元变成一次多选。
-        const clearSelection = action.activeIds?.length === 0;
-        let pens = clearSelection ? [] : [...(action.add || []), ...(action.update || [])];
-        if (action.activeIds?.length) {
-          const activeIds = new Set(action.activeIds);
-          pens = pens.filter((pen) => activeIds.has(pen.id));
-        }
-        if (pens.length) {
-          this.active(pens, action.boundary);
-        } else if (action.remove || clearSelection) {
-          this.clearActive();
-        }
-
-        this.hoverWorker.postMessage({
-          action: WorkerMessage.Hover,
-          clear: true,
-        });
-      }
+      this.restoreHistorySelection(action, false);
       if (!preventEvent) this.emitter.emit('redo', { action });
       scheduleEachPreview.call(this);
     }
@@ -4209,18 +4199,17 @@ export class Meta2d extends HTMLElement {
     }
 
     if (rectUpdatedNodes.length) {
-      const lineIds = new Set(rectUpdatedNodes.flatMap((pen) => pen.connectedLines!.map((item) => item.penId)));
-      const lines = Array.from(lineIds)
-        .map((id) => this.penMap.get(id))
-        .filter((line): line is Pen => !!line && line.category === PenCategory.Line);
-      if (lines.length) {
-        const nodeMap = new Map<string, Pen>();
-        for (const line of lines) {
-          for (const anchor of line.anchors || []) {
-            const node = anchor.connectedPen ? this.penMap.get(anchor.connectedPen) : undefined;
-            if (node) nodeMap.set(node.id, node);
-          }
+      const lineIds = new Set<string>();
+      const lines: Pen[] = [];
+      for (const pen of rectUpdatedNodes) {
+        for (const ref of pen.connectedLines || []) {
+          if (lineIds.has(ref.penId)) continue;
+          lineIds.add(ref.penId);
+          const line = this.penMap.get(ref.penId);
+          if (line?.category === PenCategory.Line) lines.push(line);
         }
+      }
+      if (lines.length) {
         // 关联线和子文字共用一次快照及补丁索引，批量更新不逐条扫描已生成的补丁。
         const connectedPens = new Map(lines.map((line) => [line.id, line]));
         for (const line of lines) {
@@ -4230,12 +4219,11 @@ export class Meta2d extends HTMLElement {
           }
         }
         const beforeLineMap = new Map(Array.from(connectedPens.values(), (pen) => [pen.id,
-          // 文字移动会原地更新缓存边界，旧区域必须独立保存供擦除与撤销使用。
-          patchClone(pen, { container: pen.container, textBox: pen.textBox && { ...pen.textBox }, patchFlag: PatchFlag.Rect })]));
+          patchClone(pen, { container: pen.container, textBox: pen.textBox, patchFlag: PatchFlag.Rect })]));
         const beforeIds = new Set([...beforePens, ...(partial?.beforeUpdate || [])].map((pen) => pen.id));
         const updatesById = new Map(updatePens.map((pen) => [pen.id, pen]));
         const partialById = new Map(partial?.update.map((pen) => [pen.id, pen]));
-        updateConnectedLines(lines, Array.from(nodeMap.values()));
+        updateConnectedLines(lines, this.penMap);
         for (const line of lines) {
           for (const id of line.children || []) {
             const text = connectedPens.get(id);
@@ -4535,7 +4523,7 @@ export class Meta2d extends HTMLElement {
    * 把层级规划（图元 id → 新 index，见 models/pen/layer.ts）落地：立即写进主线程 penMap
    * （连续快速操作时下一次规划要读到新值，不能等 calc 回声），发一条 patch，记一条撤销。
    */
-  private applyIndexPlan(plan: IndexPlan, elementLayer?: { isBottom: boolean; penIds: Set<string> }) {
+  private applyIndexPlan(plan: IndexPlan, elementLayer?: { isBottom: boolean; penIds: Set<string> }, activeIds?: string[]) {
     if (!plan.size) {
       return false;
     }
@@ -4583,7 +4571,7 @@ export class Meta2d extends HTMLElement {
     }
 
     this.patch(undefined, undefined, beforeUpdate, update);
-    this.pushAction({ beforeUpdate, update });
+    this.pushAction({ beforeUpdate, update, activeIds });
     return true;
   }
 
@@ -4601,21 +4589,9 @@ export class Meta2d extends HTMLElement {
       return;
     }
     const elementPenIds = new Set<string>();
-    const visited = new Set<string>();
-    const collectElementPens = (pen: Pen) => {
-      if (!pen || visited.has(pen.id)) {
-        return;
-      }
-      visited.add(pen.id);
-      if (pen.category === PenCategory.HtmlElement) {
-        elementPenIds.add(pen.id);
-      }
-      pen.children?.forEach((id) => {
-        const child = this.penMap.get(id);
-        child && collectElementPens(child);
-      });
-    };
-    this.activePens.forEach(collectElementPens);
+    for (const pen of getAllPens(this.penMap, this.activePens)) {
+      if (pen.category === PenCategory.HtmlElement) elementPenIds.add(pen.id);
+    }
 
     this.applyIndexPlan(planToFrontOrBack(this.penMap, this.activePens, toTop), {
       isBottom: !toTop,
@@ -4653,6 +4629,11 @@ export class Meta2d extends HTMLElement {
     }
 
     return this.applyIndexPlan(planMoveRelative(this.penMap, pen, targetPen, toFront));
+  }
+
+  /** 将多个同级图元段一次移到各自目标前后，未移动的选中项仍参与撤销后的选区恢复。 */
+  movePenBlocks(moves: ReadonlyMap<Pen, readonly Pen[]>, toFront: boolean): boolean {
+    return this.applyIndexPlan(planMoveBlocks(this.penMap, moves, toFront), undefined, this.activePens.map(pen => pen.id));
   }
 
   /**
@@ -4892,28 +4873,7 @@ export class Meta2d extends HTMLElement {
     }
 
     if (pens) {
-      if (pens.length === 1) {
-        this.activePens = pens;
-      } else {
-        // 只移除已选祖先覆盖的后代，不丢弃其他分支中显式选择的子图元。
-        this.activePens = [];
-        const selectedIds = new Set(pens.map((pen) => pen.id));
-        const addedIds = new Set<string>();
-        for (const p of pens) {
-          const pen = this.penMap.get(p.id);
-          if (!pen || addedIds.has(pen.id)) continue;
-          let parentId = pen.parentId;
-          // 非法父子环不能阻塞主线程；有效关系只沿当前分支查找已选祖先。
-          const visited = new Set([pen.id]);
-          while (parentId && !selectedIds.has(parentId) && !visited.has(parentId)) {
-            visited.add(parentId);
-            parentId = this.penMap.get(parentId)?.parentId;
-          }
-          if (parentId && selectedIds.has(parentId)) continue;
-          addedIds.add(pen.id);
-          this.activePens.push(pen);
-        }
-      }
+      this.activePens = pens.length === 1 ? pens : outermostPens(this.penMap, pens, 'canvas');
     } else if (!activeBoundary) {
       // 未传pens且未传activeBoundary，表示重新计算当前activePens的包围盒
       activeBoundary = this.activeBoundary;

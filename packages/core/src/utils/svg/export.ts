@@ -16,8 +16,7 @@ import {
   getFont,
   getRectOfPoints,
   hasTextContent,
-  isEffectiveShowChild,
-  isEffectiveVisible,
+  createPenRenderLookup,
   Pen,
   PenCategory,
   Point,
@@ -60,11 +59,9 @@ function getCanvas2Svg(): Canvas2SvgConstructor | undefined {
 
 function getExportPens(meta2d: Meta2d): Pen[] {
   const pens: Pen[] = [];
+  const renderScope = createPenRenderLookup(meta2d.penMap);
   for (const pen of meta2d.penMap.values()) {
-    if (!isEffectiveVisible(pen, meta2d.penMap) || !isEffectiveShowChild(pen, meta2d.penMap)) {
-      continue;
-    }
-    pens.push(pen);
+    if (renderScope(pen)) pens.push(pen);
   }
   return pens;
 }

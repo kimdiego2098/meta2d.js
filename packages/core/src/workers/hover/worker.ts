@@ -10,7 +10,7 @@ import {
   Point,
   Pen,
   flipRender,
-  getAncestorClipRects,
+  createPenRenderLookup,
   rotateRender,
   expandRect,
   translateRect,
@@ -84,6 +84,15 @@ let sizeCPs: Point[];
 let selectRect: Rect;
 
 let draggingPens: Pen[];
+/** 拖动坐标原地变化，只有传入新选区或退出拖动时才更新成员索引。 */
+const draggingById = new Map<string, Pen>();
+/** 预览数组和索引同步替换，旧画布的图元不会留到下一次拖动。 */
+function setDraggingPens(pens?: Pen[]) {
+  draggingPens = pens;
+  draggingById.clear();
+  if (pens) for (const pen of pens) draggingById.set(pen.id, pen);
+  else clearDragLines();
+}
 let drawingLine: Pen;
 /** 完成和回滚携带主线程建立的绘制身份，迟到消息不能接管新的交互。 */
 let drawingSession = 0;
@@ -94,6 +103,13 @@ let drawingSession = 0;
  */
 let drawingClicks: Point[] | undefined;
 let connectedLines: Pen[];
+/** 随设备移动的连线与单独编辑端点的连线使用不同的标签集合。 */
+const dragLabels = new Map<string, Pen[]>();
+/** 切换文档、取消和提交都释放整批预览，避免下一帧残留上一张图的连线。 */
+function clearDragLines() {
+  connectedLines = undefined;
+  dragLabels.clear();
+}
 let lineTexts: Pen[];
 let dragLine: Pen;
 let dragAnchorType: DragAnchorType; // 是否拖拽连线锚点。1 - 起点， 2 - 终点
@@ -305,7 +321,7 @@ function onData(e: MessageEvent) {
   activeAnchor = undefined;
   sizeCPs = undefined;
   selectRect = undefined;
-  draggingPens = undefined;
+  setDraggingPens();
   drawingLine = undefined;
   lineTexts = undefined;
   activeLine = undefined;
@@ -391,7 +407,7 @@ function onActive(e: MessageEvent) {
   }
 
   selectRect = undefined;
-  draggingPens = undefined;
+  setDraggingPens();
   activeLine = undefined;
   activeBoundary = e.data.activeBoundary;
 
@@ -459,12 +475,10 @@ function onDragPens(e: MessageEvent) {
   }
   const textAutoSizes = [];
   const elementPens = [];
-  if (!e.data.finish) {
-    connectedLines = e.data.lines;
-  }
+  clearDragLines();
   if (e.data.x != undefined) {
-    e.data.pens && (draggingPens = e.data.pens);
-    if (hover && draggingPens?.some((pen) => pen.id === hover.id)) {
+    if (e.data.pens) setDraggingPens(e.data.pens);
+    if (hover && draggingById.has(hover.id)) {
       // 拖动预览已经绘制最新几何，不能再叠画拾取时保存的旧 hover 连线。
       hover = undefined;
       hoverBoundary = undefined;
@@ -513,27 +527,16 @@ function onDragPens(e: MessageEvent) {
       }
     });
 
-    if (connectedLines?.length) {
-      const nodeMap = new Map<string, Pen>();
-      for (const node of e.data.lineNodes || []) {
-        node?.id && nodeMap.set(node.id, node);
-      }
-      // 拖动中的图元必须覆盖主线程传入的原始图元，确保预览使用最新坐标。
-      for (const node of draggingPens || []) {
-        node?.id && nodeMap.set(node.id, node);
-      }
-      updateConnectedLines(connectedLines, Array.from(nodeMap.values()));
-
-      if (e.data.texts) {
-        lineTexts = e.data.texts;
-        calcConnectedLinesText();
-      }
+    if (!e.data.finish && e.data.lines?.length) {
+      connectedLines = e.data.lines;
+      updateConnectedLines(connectedLines, dragLineNodes(e.data.lineNodes));
+      if (e.data.texts?.length) positionDragLabels(e.data.texts);
     }
   } else if (activeLine && draggingPens) {
-    activeLine = draggingPens.find((item) => item.id === activeLine.id);
-    activeAnchor && (activeAnchor = activeLine.anchors.find((item) => item.id === activeAnchor.id));
+    activeLine = draggingById.get(activeLine.id);
+    if (activeAnchor) activeAnchor = activeLine?.anchors?.find(item => item.id === activeAnchor.id);
   } else {
-    draggingPens = undefined;
+    setDraggingPens();
   }
 
   if (e.data.finish) {
@@ -543,9 +546,6 @@ function onDragPens(e: MessageEvent) {
 
     hover = undefined;
     hoverBoundary = undefined;
-    // 最终数据由主线程 translatePens 统一提交，Worker 这里只清理预览状态。
-    connectedLines = [];
-    lineTexts = undefined;
   }
 
   render();
@@ -846,6 +846,7 @@ function redrawHoverTextAfterFontsReady() {
     ...(connectedLines || []),
     ...(lineTexts || []),
   ]);
+  for (const labels of dragLabels.values()) for (const label of labels) pens.add(label);
 
   for (const pen of pens) {
     if (!pen) {
@@ -1013,7 +1014,7 @@ function onDrawingLine(e: MessageEvent) {
     }
   }
 
-  lineTexts && calcLineText();
+  lineTexts && calcLineText(drawingLine, lineTexts);
 
   if (e.data.finish) {
     if (drawingLine.anchors.length > 2) {
@@ -1065,8 +1066,8 @@ function onDrawingLine(e: MessageEvent) {
 }
 
 /** 拖线预览共用提交时的定位算法，所有文字行与文字框必须一起平移。 */
-function calcLineText() {
-  for (const text of lineTexts) {
+function calcLineText(line: Pen, labels: Pen[]) {
+  for (const text of labels) {
     if (!text.textLines) {
       ctx.font = getFont(text, data);
       calcTextRect(text);
@@ -1074,21 +1075,28 @@ function calcLineText() {
       text._rect = { x: text.x, y: text.y };
     }
 
-    updateLineTextPosition(drawingLine, text);
+    updateLineTextPosition(line, text);
   }
 }
 
-/** 关联连线预览与直接拖线采用相同文字定位规则。 */
-function calcConnectedLinesText() {
-  for (const text of lineTexts) {
-    if (!text.textLines) {
-      ctx.font = getFont(text, data);
-      calcTextRect(text);
-      calcTextLines(ctx, text);
-      text._rect = { x: text.x, y: text.y };
-    }
-    const cline = connectedLines.find((item) => item.id === text.parentId);
-    cline && updateLineTextPosition(cline, text);
+/** 预览先查本帧已平移的节点，只有跨出选区的连线需要另建固定端点索引。 */
+function dragLineNodes(nodes?: Pen[]) {
+  if (!nodes?.length) return draggingById;
+  const fixed = new Map<string, Pen>();
+  for (const node of nodes) if (node?.id) fixed.set(node.id, node);
+  return { get: (id: string) => draggingById.get(id) || fixed.get(id) };
+}
+
+/** 标签按所属连线分组一次，坐标计算和绘制都沿用原连线顺序。 */
+function positionDragLabels(texts: Pen[]) {
+  for (const text of texts) {
+    const labels = dragLabels.get(text.parentId);
+    if (labels) labels.push(text);
+    else dragLabels.set(text.parentId, [text]);
+  }
+  for (const line of connectedLines) {
+    const labels = dragLabels.get(line.id);
+    if (labels) calcLineText(line, labels);
   }
 }
 
@@ -1256,7 +1264,7 @@ function onDragLineAnchor(e: MessageEvent) {
 
   clearLinePathCache(drawingLine);
 
-  lineTexts && calcLineText();
+  lineTexts && calcLineText(drawingLine, lineTexts);
 
   if (e.data.finish) {
     for (const pt of drawingLine.anchors) {
@@ -1762,24 +1770,20 @@ function renderCollaboratePointers() {
 
 function renderDraggingPens() {
   ctx.save();
-  // 拖拽预览里的祖先容器同样被平移过，按它们算视口，裁剪和预览位置保持一致
-  const dragMap = new Map(draggingPens.map((pen): [string, Pen] => [pen.id, pen]));
+  // 几何会随拖拽平移，裁剪区域只在当前帧共享，状态组合分支与主画布一致。
+  const renderScope = createPenRenderLookup(draggingById);
 
   for (const pen of draggingPens) {
-    // 拖拽预览和主绘制使用相同的组合根可见合同。
-    if (pen.type === 'group' && pen.draw !== true) {
-      continue;
-    }
+    if (pen.type === 'group' && pen.draw !== true) continue;
+    const scope = renderScope(pen);
+    if (!scope) continue;
 
     ctx.save();
-    // 滚动容器 / each 容器：超出容器视口的子孙不显示（与主画布 renderPens 一致）
-    const clipRects = pen.parentId ? getAncestorClipRects(pen, dragMap) : undefined;
-    if (clipRects) {
-      for (const r of clipRects) {
-        ctx.beginPath();
-        ctx.rect(r.x, r.y, r.width, r.height);
-        ctx.clip();
-      }
+    for (let clip = scope.clip; clip; clip = clip.outer) {
+      const r = clip.rect;
+      ctx.beginPath();
+      ctx.rect(r.x, r.y, r.width, r.height);
+      ctx.clip();
     }
     ctx.strokeStyle = pen.activeColor || pen.color || data.color || options.color;
     if (pen.lineWidth) {
@@ -1860,36 +1864,38 @@ function renderDraggingPens() {
   ctx.restore();
 }
 
+/** 连线标签的背景与正文在拖动端点和拖动节点时使用同一套绘制规则。 */
+function renderLineLabels(labels: Pen[]) {
+  for (const text of labels) {
+    if (text.hoverBackground) {
+      text.fillStyles = [text.hoverBackground];
+    } else if (text.activeBackground) {
+      text.fillStyles = [text.activeBackground];
+    } else if (text.backgrounds) {
+      setBackgrounds(ctx, text, images);
+    }
+
+    if (text.fillStyles?.length) {
+      for (const bg of text.fillStyles) {
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.rect(text.x, text.y, text.width, text.height);
+        ctx.fill();
+      }
+    }
+    renderText(ctx, text);
+  }
+}
+
+/** 每条线只绘制属于自己的标签，不重复扫描其他连线的文字。 */
 function renderConnectedLines() {
   ctx.save();
   for (const line of connectedLines) {
     ctx.strokeStyle = line.activeColor || line.color || data.activeColor || data.color;
     ctx.lineWidth = line.lineWidth / data.scale;
     penDraws[line.type](ctx, line);
-
-    if (lineTexts) {
-      for (const text of lineTexts) {
-        // 一次拖动可牵动多条线，每条线只绘制自己的标签，避免透明文字重复叠画。
-        if (text.parentId !== line.id) continue;
-        if (text.hoverBackground) {
-          text.fillStyles = [text.hoverBackground];
-        } else if (text.activeBackground) {
-          text.fillStyles = [text.activeBackground];
-        } else if (text.backgrounds) {
-          setBackgrounds(ctx, text, images);
-        }
-
-        if (text.fillStyles?.length) {
-          for (const bg of text.fillStyles) {
-            ctx.fillStyle = bg;
-            ctx.beginPath();
-            ctx.rect(text.x, text.y, text.width, text.height);
-            ctx.fill();
-          }
-        }
-        renderText(ctx, text);
-      }
-    }
+    const labels = dragLabels.get(line.id);
+    if (labels) renderLineLabels(labels);
   }
   ctx.restore();
 }
@@ -1957,27 +1963,7 @@ function renderDrawingLine() {
     }
   }
 
-  if (lineTexts) {
-    for (const text of lineTexts) {
-      if (text.hoverBackground) {
-        text.fillStyles = [text.hoverBackground];
-      } else if (text.activeBackground) {
-        text.fillStyles = [text.activeBackground];
-      } else if (text.backgrounds) {
-        setBackgrounds(ctx, text, images);
-      }
-
-      if (text.fillStyles?.length) {
-        for (const bg of text.fillStyles) {
-          ctx.fillStyle = bg;
-          ctx.beginPath();
-          ctx.rect(text.x, text.y, text.width, text.height);
-          ctx.fill();
-        }
-      }
-      renderText(ctx, text);
-    }
-  }
+  if (lineTexts) renderLineLabels(lineTexts);
 
   ctx.restore();
 }
@@ -2360,7 +2346,7 @@ function onSwitchDrawingLineType(e: MessageEvent) {
 }
 
 function onEsc(e: MessageEvent) {
-  draggingPens = undefined;
+  setDraggingPens();
 
   if (dragLine?.id) {
     activeLine = dragLine;
